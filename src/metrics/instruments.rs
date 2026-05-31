@@ -2,9 +2,10 @@ pub mod instrumented_reader;
 
 #[macro_export]
 macro_rules! luna_metric_counter {
-    ($metric:expr, $category:expr, $target:expr $(, $key:expr => $val:expr)* $(,)?) => {
+    ($metric:ident, $category:expr, $target:expr $(, $key:expr => $val:expr)* $(,)?) => {
+        #[cfg(feature = "o11y")]
         metrics::counter!(
-            $metric.as_ref(),
+            crate::metrics::Metric::$metric.as_ref(),
             "category" => $category,
             "target" => $target
             $(, $key => $val)*
@@ -14,9 +15,10 @@ macro_rules! luna_metric_counter {
 
 #[macro_export]
 macro_rules! luna_metric_counter_increment {
-    ($metric:expr, $increment:expr, $category:expr, $target:expr $(, $key:expr => $val:expr)* $(,)?) => {
+    ($metric:ident, $increment:expr, $category:expr, $target:expr $(, $key:expr => $val:expr)* $(,)?) => {
+        #[cfg(feature = "o11y")]
         metrics::counter!(
-            $metric.as_ref(),
+            crate::metrics::Metric::$metric.as_ref(),
             "category" => $category,
             "target" => $target
             $(, $key => $val)*
@@ -26,9 +28,10 @@ macro_rules! luna_metric_counter_increment {
 
 #[macro_export]
 macro_rules! luna_metric_histogram_record {
-    ($metric:expr, $value:expr, $category:expr, $target:expr $(, $key:expr => $val:expr)* $(,)?) => {
+    ($metric:ident, $value:expr, $category:expr, $target:expr $(, $key:expr => $val:expr)* $(,)?) => {
+        #[cfg(feature = "o11y")]
         metrics::histogram!(
-            $metric.as_ref(),
+            crate::metrics::Metric::$metric.as_ref(),
             "category" => $category,
             "target" => $target
             $(, $key => $val)*

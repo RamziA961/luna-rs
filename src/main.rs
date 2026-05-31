@@ -14,22 +14,24 @@ pub mod stream;
 
 use models::LunaError;
 
-const METRICS_ADDR: &str = "0.0.0.0:9000";
-
 #[tokio::main]
 async fn main() -> Result<(), LunaError> {
     use tokio::signal::unix as signal;
     init_tracing();
 
-    use metrics_exporter_prometheus::PrometheusBuilder;
-    use std::net::SocketAddr;
+    #[cfg(feature = "o11y")]
+    {
+        use metrics_exporter_prometheus::PrometheusBuilder;
+        use std::net::SocketAddr;
 
-    info!("Starting metrics server");
-    PrometheusBuilder::new()
-        .with_http_listener(METRICS_ADDR.parse::<SocketAddr>().unwrap())
-        .install()
-        .expect("Failed to install prometheus recorder");
-    info!("Metrics server started at {METRICS_ADDR}");
+        const METRICS_ADDR: &str = "0.0.0.0:9000";
+        info!("Starting metrics server");
+        PrometheusBuilder::new()
+            .with_http_listener(METRICS_ADDR.parse::<SocketAddr>().unwrap())
+            .install()
+            .expect("Failed to install prometheus recorder");
+        info!("Metrics server started at {METRICS_ADDR}");
+    }
 
     let vars = configuration::ConfigurationVariables::new();
 

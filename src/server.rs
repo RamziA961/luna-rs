@@ -4,7 +4,6 @@ use crate::{
     commands,
     configuration::ConfigurationVariables,
     luna_metric_counter,
-    metrics::Metric,
     models::{self, DiscordError, RuntimeError},
 };
 use poise::{
@@ -113,7 +112,7 @@ impl Server {
                         "Command invoked"
                     );
 
-                    luna_metric_counter!(Metric::CommandsInvokedTotal, "lifecycle", "command", "command" => ctx.command().name.clone());
+                    luna_metric_counter!(CommandsInvokedTotal, "lifecycle", "command", "command" => ctx.command().name.clone());
                 })
             },
             post_command: |ctx| {
@@ -124,7 +123,7 @@ impl Server {
                         guild_id = %ctx.guild_id().map(|id| id.get()).unwrap_or(0),
                         "Command completed successfully"
                     );
-                    luna_metric_counter!(Metric::CommandsCompletedTotal, "lifecycle", "command", "command" => ctx.command().name.clone());
+                    luna_metric_counter!(CommandsCompletedTotal, "lifecycle", "command", "command" => ctx.command().name.clone());
                 })
             },
             on_error: |err| Box::pin(Self::error_handler(err)),
@@ -210,7 +209,7 @@ impl Server {
                     RuntimeError::User(msg) => {
                         info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "User error: {msg}");
                         luna_metric_counter!(
-                            Metric::CommandErrorsTotal,
+                            CommandErrorsTotal,
                             "user_error",
                             "command",
                             "command" => command_name,
@@ -233,7 +232,7 @@ impl Server {
                         );
 
                         luna_metric_counter!(
-                            Metric::CommandErrorsTotal,
+                            CommandErrorsTotal,
                             "internal_error",
                             "command",
                             "command" => command_name,
@@ -263,7 +262,7 @@ impl Server {
                         RuntimeError::User(msg) => {
                             info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "Check failed (User): {msg}");
                             luna_metric_counter!(
-                                Metric::CommandErrorsTotal,
+                                CommandErrorsTotal,
                                 "checks_failed",
                                 "command",
                                 "command" => command_name,
@@ -276,7 +275,7 @@ impl Server {
                         internal_fault => {
                             error!(command=%command_name, user_id=%user_id, guild_id=%guild_id, err=%internal_fault, "Check failed (Internal).");
                             luna_metric_counter!(
-                                Metric::CommandErrorsTotal,
+                                CommandErrorsTotal,
                                 "internal_fault",
                                 "command",
                                 "command" => command_name,
@@ -301,7 +300,7 @@ impl Server {
             FrameworkError::EventHandler { error, event, .. } => {
                 error!(event=?event.snake_case_name(), err=%error, "Event handler failed.");
                 luna_metric_counter!(
-                    Metric::EventHandlerErrorsTotal,
+                    EventHandlerErrorsTotal,
                     "internal_fault",
                     "event",
                     "event" => event.snake_case_name(),
@@ -310,11 +309,11 @@ impl Server {
 
             FrameworkError::Setup { error, .. } => {
                 error!(err=%error, "Fatal error during bot setup.");
-                luna_metric_counter!(Metric::SystemErrorsTotal, "internal_fault", "setup",);
+                luna_metric_counter!(SystemErrorsTotal, "internal_fault", "setup",);
             }
             other => {
                 error!(err=%other, "Unhandled framework error.");
-                luna_metric_counter!(Metric::SystemErrorsTotal, "internal_fault", "framework",);
+                luna_metric_counter!(SystemErrorsTotal, "internal_fault", "framework",);
             }
         }
     }
