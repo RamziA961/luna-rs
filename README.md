@@ -94,6 +94,13 @@ To build the production image, use the `--build-arg` flag from the project root:
 docker build --build-arg BUILD_PROFILE=release -t luna-rs:latest .
 ```
 
+Metrics are behind the `o11y` Cargo feature and are left out of the image by
+default. To include the Prometheus exporter, pass it via the `FEATURES` build arg:
+
+```bash
+docker build --build-arg BUILD_PROFILE=release --build-arg FEATURES=o11y -t luna-rs:latest .
+```
+
 ### Running the Production Bot
 
 The production setup uses two specific services defined in the `compose.yaml` file:
@@ -132,8 +139,11 @@ docker compose -f compose.yaml -f compose.o11y.yaml up --build
 
 #### Production with Telemetry
 
+The production image must be built with `FEATURES=o11y` (see
+[Production Build](#production-build)), otherwise there is nothing to scrape.
+
 ```bash
-docker compose -f compose.prod.yaml -f compose.o11y.yaml up --build
+docker compose -f compose.prod.yaml -f compose.o11y.yaml up -d
 ```
 
 ### Accessing Grafana Dashboards
@@ -148,7 +158,14 @@ available natively on your host system:
 For raw debugging, ad-hoc calculations, or checking scrape health, you can access
 the Prometheus engine directly via its built-in dashboard web interface:
 
-- URL: `http://localhost:9090` (or `http://<your-server-ip>:9090`)
+- URL: `http://localhost:9090`
+
+Prometheus is only bound to localhost on the host. To reach it on a remote
+server, tunnel it over SSH:
+
+```bash
+ssh -L 9090:localhost:9090 <user>@<your-server-ip>
+```
 
 ### The Prometheus Exporter Endpoint
 

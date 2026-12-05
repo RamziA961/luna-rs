@@ -58,21 +58,23 @@ async fn main() -> Result<(), LunaError> {
 }
 
 fn init_tracing() {
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy()
-        .add_directive(
-            format!(
+    // Only fall back to the per-profile luna_rs level when RUST_LOG is unset,
+    // so an explicit RUST_LOG is always honoured.
+    let filter = match std::env::var(EnvFilter::DEFAULT_ENV) {
+        Ok(_) => EnvFilter::builder()
+            .with_default_directive(LevelFilter::INFO.into())
+            .from_env_lossy(),
+        Err(_) => EnvFilter::builder()
+            .with_default_directive(LevelFilter::INFO.into())
+            .parse_lossy(format!(
                 "luna_rs={}",
                 if cfg!(debug_assertions) {
                     "trace"
                 } else {
                     "warn"
                 }
-            )
-            .parse()
-            .expect("Invalid log directive"),
-        );
+            )),
+    };
 
     let subscriber = tracing_subscriber::fmt().with_env_filter(filter);
 

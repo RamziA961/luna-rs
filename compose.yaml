@@ -6,8 +6,9 @@ services:
       dockerfile: Dockerfile
       args:
         - BUILD_PROFILE=debug
+        - FEATURES=o11y
     environment:
-      - RUST_LOG=info
+      - RUST_LOG=info,luna_rs=trace
     restart: unless-stopped
     volumes:
       - ./Secrets.dev.toml:/app/Secrets.dev.toml:ro
