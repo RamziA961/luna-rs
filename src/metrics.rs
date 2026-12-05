@@ -14,4 +14,5 @@ pub enum Metric {
     #[strum(serialize = "stream_startup_duration_seconds")]
     StreamStartupDuration,
     AudioBytesStreamedTotal,
+    StreamErrorsTotal,
 }

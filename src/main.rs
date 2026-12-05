@@ -14,22 +14,24 @@ pub mod stream;
 
 use models::LunaError;
 
-const METRICS_ADDR: &str = "0.0.0.0:9000";
-
 #[tokio::main]
 async fn main() -> Result<(), LunaError> {
     use tokio::signal::unix as signal;
     init_tracing();
 
-    use metrics_exporter_prometheus::PrometheusBuilder;
-    use std::net::SocketAddr;
+    #[cfg(feature = "o11y")]
+    {
+        use metrics_exporter_prometheus::PrometheusBuilder;
+        use std::net::SocketAddr;
 
-    info!("Starting metrics server");
-    PrometheusBuilder::new()
-        .with_http_listener(METRICS_ADDR.parse::<SocketAddr>().unwrap())
-        .install()
-        .expect("Failed to install prometheus recorder");
-    info!("Metrics server started at {METRICS_ADDR}");
+        const METRICS_ADDR: &str = "0.0.0.0:9000";
+        info!("Starting metrics server");
+        PrometheusBuilder::new()
+            .with_http_listener(METRICS_ADDR.parse::<SocketAddr>().unwrap())
+            .install()
+            .expect("Failed to install prometheus recorder");
+        info!("Metrics server started at {METRICS_ADDR}");
+    }
 
     let vars = configuration::ConfigurationVariables::new();
 
@@ -56,21 +58,23 @@ async fn main() -> Result<(), LunaError> {
 }
 
 fn init_tracing() {
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy()
-        .add_directive(
-            format!(
+    // Only fall back to the per-profile luna_rs level when RUST_LOG is unset,
+    // so an explicit RUST_LOG is always honoured.
+    let filter = match std::env::var(EnvFilter::DEFAULT_ENV) {
+        Ok(_) => EnvFilter::builder()
+            .with_default_directive(LevelFilter::INFO.into())
+            .from_env_lossy(),
+        Err(_) => EnvFilter::builder()
+            .with_default_directive(LevelFilter::INFO.into())
+            .parse_lossy(format!(
                 "luna_rs={}",
                 if cfg!(debug_assertions) {
                     "trace"
                 } else {
                     "warn"
                 }
-            )
-            .parse()
-            .expect("Invalid log directive"),
-        );
+            )),
+    };
 
     let subscriber = tracing_subscriber::fmt().with_env_filter(filter);
 

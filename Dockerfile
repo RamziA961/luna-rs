@@ -1,8 +1,11 @@
 ARG BUILD_PROFILE="release"
+# Cargo features to enable, e.g. "o11y" for the Prometheus exporter
+ARG FEATURES=""
 
 # Stage 1: Build the binary
 FROM rust:1.95-alpine AS builder
 ARG BUILD_PROFILE
+ARG FEATURES
 ARG TARGETARCH
 
 WORKDIR /volume
@@ -13,9 +16,9 @@ RUN mkdir src && echo "fn main() {}" > src/main.rs
 COPY Cargo.toml Cargo.lock ./
 
 RUN if [ "$BUILD_PROFILE" = "release" ]; then \
-  cargo build --release --target-dir /volume/target/output; \
+  cargo build --release --features "$FEATURES" --target-dir /volume/target/output; \
   else \
-  cargo build --target-dir /volume/target/output; \
+  cargo build --features "$FEATURES" --target-dir /volume/target/output; \
   fi
 
 # Copy source code
@@ -23,9 +26,9 @@ COPY src ./src
 
 RUN touch src/main.rs && \
   if [ "$BUILD_PROFILE" = "release" ]; then \
-  cargo build --release --target-dir /volume/target/output; \
+  cargo build --release --features "$FEATURES" --target-dir /volume/target/output; \
   else \
-  cargo build --target-dir /volume/target/output; \
+  cargo build --features "$FEATURES" --target-dir /volume/target/output; \
   fi
 
 

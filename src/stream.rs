@@ -1,9 +1,11 @@
-use metrics::{counter, histogram};
 use songbird::input::{AudioStream, Input, LiveInput, core::io::ReadOnlySource};
 use std::process::{Command, Stdio};
 use tokio::time::Instant;
 
-use crate::metrics::{Metric, instruments::instrumented_reader::InstrumentedReader};
+use crate::{
+    luna_metric_counter, luna_metric_counter_increment, luna_metric_histogram_record,
+    metrics::instruments::instrumented_reader::InstrumentedReader,
+};
 
 #[derive(thiserror::Error, Debug)]
 pub enum StreamError {
@@ -29,14 +31,12 @@ pub fn create_audio_stream(url: &str) -> Result<Input, StreamError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
-            counter!(Metric::StreamCreationTotal.as_ref(), "status" => "error", "process" => "yt-dlp")
-                .increment(1);
+            luna_metric_counter!(StreamErrorsTotal, "stream_error", "yt-dlp");
             StreamError::Spawn("yt-dlp".to_string(), e)
         })?;
 
     let ytdl_stdout = ytdl.stdout.take().ok_or_else(|| {
-        counter!(Metric::StreamCreationTotal.as_ref(), "status" => "error", "process" => "yt-dlp_stdout")
-            .increment(1);
+        luna_metric_counter!(StreamErrorsTotal, "stream_error", "yt-dlp_stdout");
         StreamError::Capture("yt-dlp".to_string())
     })?;
 
@@ -48,14 +48,12 @@ pub fn create_audio_stream(url: &str) -> Result<Input, StreamError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
-            counter!(Metric::StreamCreationTotal.as_ref(), "status" => "error", "process" => "ffmpeg")
-                .increment(1);
+            luna_metric_counter!(StreamErrorsTotal, "stream_error", "ffmpeg");
             StreamError::Spawn("ffmpeg".to_string(), e)
         })?;
 
     let ffmpeg_stdout = ffmpeg.stdout.take().ok_or_else(|| {
-        counter!(Metric::StreamCreationTotal.as_ref(), "status" => "error", "process" => "ffmpeg_stdout")
-            .increment(1);
+        luna_metric_counter!(StreamErrorsTotal, "stream_error", "ffmpeg_stdout");
         StreamError::Capture("ffmpeg".to_string())
     })?;
 
@@ -63,13 +61,21 @@ pub fn create_audio_stream(url: &str) -> Result<Input, StreamError> {
         let mut first_byte_recorded = false;
         move |bytes_read| {
             if !first_byte_recorded {
-                histogram!(Metric::StreamStartupDuration.as_ref())
-                    .record(start_time.elapsed().as_secs_f64());
+                luna_metric_histogram_record!(
+                    StreamStartupDuration,
+                    start_time.elapsed().as_secs_f64(),
+                    "stream",
+                    "ffmpeg"
+                );
                 first_byte_recorded = true;
             }
 
-            metrics::counter!(Metric::AudioBytesStreamedTotal.as_ref())
-                .increment(bytes_read as u64);
+            luna_metric_counter_increment!(
+                AudioBytesStreamedTotal,
+                bytes_read as u64,
+                "stream",
+                "ffmpeg"
+            );
         }
     });
 
@@ -79,7 +85,6 @@ pub fn create_audio_stream(url: &str) -> Result<Input, StreamError> {
     let audio_stream = AudioStream { input: boxed_in };
     let raw_src = LiveInput::Raw(audio_stream);
 
-    counter!(Metric::StreamCreationTotal.as_ref(), "status" => "success").increment(1);
-
+    luna_metric_counter!(StreamCreationTotal, "stream", "");
     Ok(Input::Live(raw_src, None))
 }

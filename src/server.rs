@@ -3,7 +3,7 @@ use std::{collections::HashMap, str::FromStr, sync::Arc};
 use crate::{
     commands,
     configuration::ConfigurationVariables,
-    metrics::Metric,
+    luna_metric_counter,
     models::{self, DiscordError, RuntimeError},
 };
 use poise::{
@@ -105,26 +105,25 @@ impl Server {
                     let author_id = ctx.author().id.get();
                     let guild_id = ctx.guild_id().map(|id| id.get()).unwrap_or(0);
 
-                    metrics::counter!(Metric::CommandsInvokedTotal.as_ref(), "command" => command_name.clone())
-                        .increment(1);
-
-                    tracing::info!(
+                    info!(
                         command = %command_name,
                         user_id = %author_id,
-                        guild = %guild_id,
+                        guild_id = %guild_id,
                         "Command invoked"
                     );
+
+                    luna_metric_counter!(CommandsInvokedTotal, "lifecycle", "command", "command" => ctx.command().name.clone());
                 })
             },
             post_command: |ctx| {
                 Box::pin(async move {
-                    metrics::counter!(Metric::CommandsCompletedTotal.as_ref(), "command" => ctx.command().name.clone()).increment(1);
-
-                    tracing::info!(
+                    info!(
                         command = %ctx.command().name,
                         user_id = %ctx.author().id.get(),
+                        guild_id = %ctx.guild_id().map(|id| id.get()).unwrap_or(0),
                         "Command completed successfully"
                     );
+                    luna_metric_counter!(CommandsCompletedTotal, "lifecycle", "command", "command" => ctx.command().name.clone());
                 })
             },
             on_error: |err| Box::pin(Self::error_handler(err)),
@@ -208,8 +207,15 @@ impl Server {
 
                 let user_response = match error {
                     RuntimeError::User(msg) => {
-                        metrics::counter!(Metric::CommandErrorsTotal.as_ref(), "type" => "user_error", "command" => command_name.clone()).increment(1);
-                        info!(command=%command_name, user_id=%user_id, guild=%guild_id, "User error: {msg}");
+                        info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "User error: {msg}");
+                        luna_metric_counter!(
+                            CommandErrorsTotal,
+                            "user_error",
+                            "command",
+                            "command" => command_name,
+                            "user" => user_id.to_string(),
+                            "guild" => guild_id.to_string(),
+                        );
                         msg
                     }
                     RuntimeError::Unimplemented => {
@@ -217,14 +223,23 @@ impl Server {
                     }
                     // Hide internals
                     internal_fault => {
-                        metrics::counter!(Metric::CommandErrorsTotal.as_ref(), "type" => "internal_error", "command" => command_name.clone()).increment(1);
                         error!(
                             command=%command_name,
                             user_id=%user_id,
-                            guild=%guild_id,
+                            guild_id=%guild_id,
                             err=%internal_fault,
                             "System error during command execution."
                         );
+
+                        luna_metric_counter!(
+                            CommandErrorsTotal,
+                            "internal_error",
+                            "command",
+                            "command" => command_name,
+                            "user" => user_id.to_string(),
+                            "guild" => guild_id.to_string(),
+                        );
+
                         "An unexpected internal error occurred while processing your request."
                             .to_string()
                     }
@@ -233,7 +248,7 @@ impl Server {
                     .embed(crate::embeds::create_error_embed(&user_response));
 
                 if let Err(e) = ctx.send(reply).await {
-                    error!(err=%e, user_id=%user_id, guild=%guild_id, "Failed to send error embed to user.");
+                    error!(err=%e, user_id=%user_id, guild_id=%guild_id, "Failed to send error embed to user.");
                 }
             }
 
@@ -245,18 +260,34 @@ impl Server {
                 let user_response = if let Some(err) = error {
                     match err {
                         RuntimeError::User(msg) => {
-                            metrics::counter!(Metric::CommandErrorsTotal.as_ref(), "type" => "checks_failed", "command" => command_name.clone()).increment(1);
-                            info!(command=%command_name, user_id=%user_id, guild=%guild_id, "Check failed (User): {msg}");
+                            info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "Check failed (User): {msg}");
+                            luna_metric_counter!(
+                                CommandErrorsTotal,
+                                "checks_failed",
+                                "command",
+                                "command" => command_name,
+                                "user" => user_id.to_string(),
+                                "guild" => guild_id.to_string(),
+                            );
+
                             msg
                         }
                         internal_fault => {
-                            metrics::counter!(Metric::CommandErrorsTotal.as_ref(), "type" => "internal_error", "command" => command_name.clone()).increment(1);
-                            error!(command=%command_name, user_id=%user_id, guild=%guild_id, err=%internal_fault, "Check failed (Internal).");
+                            error!(command=%command_name, user_id=%user_id, guild_id=%guild_id, err=%internal_fault, "Check failed (Internal).");
+                            luna_metric_counter!(
+                                CommandErrorsTotal,
+                                "internal_fault",
+                                "command",
+                                "command" => command_name,
+                                "user" => user_id.to_string(),
+                                "guild" => guild_id.to_string(),
+                            );
+
                             "An unexpected error occurred during command validation.".to_string()
                         }
                     }
                 } else {
-                    info!(command=%command_name, user_id=%user_id, guild=%guild_id, "Check failed silently.");
+                    info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "Check failed silently.");
                     "You do not meet the requirements to run this command.".to_string()
                 };
 
@@ -267,19 +298,22 @@ impl Server {
             }
 
             FrameworkError::EventHandler { error, event, .. } => {
-                metrics::counter!(Metric::EventHandlerErrorsTotal.as_ref(), "type" => "background_error", "event" => event.snake_case_name()).increment(1);
-                error!(event=?event.snake_case_name(), err=%error, "Background event handler failed.");
+                error!(event=?event.snake_case_name(), err=%error, "Event handler failed.");
+                luna_metric_counter!(
+                    EventHandlerErrorsTotal,
+                    "internal_fault",
+                    "event",
+                    "event" => event.snake_case_name(),
+                );
             }
 
             FrameworkError::Setup { error, .. } => {
-                metrics::counter!(Metric::SystemErrorsTotal.as_ref(), "type" => "setup")
-                    .increment(1);
                 error!(err=%error, "Fatal error during bot setup.");
+                luna_metric_counter!(SystemErrorsTotal, "internal_fault", "setup",);
             }
             other => {
-                metrics::counter!(Metric::SystemErrorsTotal.as_ref(), "type" => "unhandled_framework")
-                    .increment(1);
                 error!(err=%other, "Unhandled framework error.");
+                luna_metric_counter!(SystemErrorsTotal, "internal_fault", "framework",);
             }
         }
     }
