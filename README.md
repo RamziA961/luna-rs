@@ -26,6 +26,7 @@ It does what it says on the tin—nothing more, nothing less.
   - [Development Workflow](#development-workflow)
 - [Production Build](#production-build)
   - [Running the Production Bot](#running-the-production-bot)
+  - [Deploying to a Remote Host](#deploying-to-a-remote-host)
 - [Observability](#observability)
   - [Spinning Up the Metrics Stack](#spinning-up-the-metrics-stack)
     - [Development with Telemetry](#development-with-telemetry)
@@ -117,6 +118,21 @@ To run the production pair in the background (detached mode):
 ```bash
 docker compose -f compose.prod.yaml up -d
 ```
+
+### Deploying to a Remote Host
+
+`deploy.sh` builds the production image locally for `linux/arm64` (e.g. a
+Raspberry Pi), streams it to the host over SSH, syncs the compose files,
+`o11y/` and `Secrets.toml`, and starts the stack with telemetry enabled. The host
+needs Docker installed and SSH key access for a user in the `docker` group.
+
+```bash
+./deploy.sh                                 # deploy to ramzi@pi.local
+PI_HOST=user@192.168.1.50 ./deploy.sh       # deploy to another host
+./deploy.sh --dry-run                       # print the commands only
+```
+
+Run `./deploy.sh --help` for all options.
 
 ## Observability
 
