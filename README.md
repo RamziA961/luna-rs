@@ -36,6 +36,7 @@ It does what it says on the tin—nothing more, nothing less.
   - [Querying via the Prometheus Web UI](#querying-via-the-prometheus-web-ui)
   - [The Prometheus Exporter Endpoint](#the-prometheus-exporter-endpoint)
 - [Limitations and Architecture Notes](#limitations-and-architecture-notes)
+- [Profile Pictures](#profile-pictures)
 <!--toc:end-->
 
 ## Configuration
@@ -236,3 +237,15 @@ Kubernetes pods) due to the following architectural choices:
 
 If you are hosting this for yourself or a few private servers, a single
 container deployment is the ideal, low-overhead solution.
+
+## Profile Pictures
+
+The bots' avatars are in `assets/`: `profile.png` for the production bot and
+`profile-dev.png` for the dev bot, at 512 px, with 2048 px `-large` versions
+and SVG sources. `assets/generate.py` draws them in Tokyo Night colours;
+regenerate them with `mise run assets` (needs `rsvg-convert` and the JetBrains
+Mono font).
+
+Ferris (`assets/ferris.svg`) is the public domain "flat happy" Ferris by Karen
+Rustad Tölva, from [rustacean.net](https://rustacean.net), recoloured.
+

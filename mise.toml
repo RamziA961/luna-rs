@@ -95,3 +95,9 @@ run = "scripts/deploy.sh"
 [tasks."deploy:rollback"]
 description = "Go back to the image before the last deploy on the Pi"
 run = "scripts/deploy.sh --rollback"
+
+# --- Assets ---
+
+[tasks.assets]
+description = "Regenerate the profile pictures in assets/ (needs rsvg-convert and JetBrains Mono)"
+run = "python3 assets/generate.py"
