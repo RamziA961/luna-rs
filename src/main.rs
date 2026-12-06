@@ -10,12 +10,11 @@ async fn main() -> Result<(), LunaError> {
 
     #[cfg(feature = "o11y")]
     {
-        use metrics_exporter_prometheus::PrometheusBuilder;
         use std::net::SocketAddr;
 
         const METRICS_ADDR: &str = "0.0.0.0:9000";
         info!("Starting metrics server");
-        PrometheusBuilder::new()
+        luna_rs::metrics::prometheus_builder()
             .with_http_listener(METRICS_ADDR.parse::<SocketAddr>().unwrap())
             .install()
             .expect("Failed to install prometheus recorder");

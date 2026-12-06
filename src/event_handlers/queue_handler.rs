@@ -7,6 +7,7 @@ use tracing::{error, instrument, trace};
 
 use crate::{
     embeds,
+    event_handlers::playable_timer::{PlayTrigger, PlayableTimer},
     models::{GuildState, NextStep, TrackSource, VideoMetadata, mix},
     stream::YtDlpPipe,
 };
@@ -50,7 +51,8 @@ impl QueueHandler {
         self.guild_id.to_string()
     }
 
-    /// Plays `track` as the track for `generation`, optionally announcing it first.
+    /// Plays `track` as the track for `generation`, optionally announcing it first. `trigger`
+    /// says what started it, for the latency metrics.
     ///
     /// If playback moved on while the track was being set up (for example a /stop), the new
     /// track is stopped straight away instead of being recorded as current.
@@ -60,7 +62,10 @@ impl QueueHandler {
         track: VideoMetadata,
         generation: u64,
         announcement: Option<serenity_prelude::CreateEmbed>,
+        trigger: PlayTrigger,
     ) {
+        let timer = PlayableTimer::start(trigger);
+
         if let Some(embed) = announcement
             && let Err(e) = self
                 .guild_channel
@@ -85,6 +90,10 @@ impl QueueHandler {
         if let Err(e) = track_handle.add_event(Event::Track(songbird::TrackEvent::End), end_handler)
         {
             error!(err = %e, "Failed to attach the end-of-track handler.");
+        }
+        if let Err(e) = track_handle.add_event(Event::Track(songbird::TrackEvent::Playable), timer)
+        {
+            error!(err = %e, "Failed to attach the playback timer.");
         }
 
         let mut map_guard = self.guild_map.write().await;
@@ -162,13 +171,18 @@ impl EventHandler for QueueHandler {
                     TrackSource::Queue => embeds::create_playing_track_embed(&track),
                     TrackSource::Radio => embeds::create_radio_playing_embed(&track),
                 };
-                self.play(track, generation, Some(embed)).await;
+                let trigger = match source {
+                    TrackSource::Queue => PlayTrigger::Queue,
+                    TrackSource::Radio => PlayTrigger::Radio,
+                };
+                self.play(track, generation, Some(embed), trigger).await;
             }
             NextStep::FetchRadio { seed, generation } => {
                 if let Some(track) = self.fetch_radio_track(&seed, generation).await {
                     trace!(?track, "Radio track resolved for playback.");
                     let embed = embeds::create_radio_playing_embed(&track);
-                    self.play(track, generation, Some(embed)).await;
+                    self.play(track, generation, Some(embed), PlayTrigger::Radio)
+                        .await;
                 }
             }
         }
