@@ -84,6 +84,17 @@ mod tests {
     }
 
     #[test]
+    fn secrets_templates_have_every_key() {
+        let dev = load(include_str!("../Secrets.dev.example.toml"));
+        assert!(dev.is_ok(), "Secrets.dev.example.toml: {:?}", dev.err());
+
+        // Release builds don't read GUILD_ID; tests run as a debug build, which does.
+        let prod = format!("{}\nGUILD_ID = 1", include_str!("../Secrets.example.toml"));
+        let prod = load(&prod);
+        assert!(prod.is_ok(), "Secrets.example.toml: {:?}", prod.err());
+    }
+
+    #[test]
     fn missing_key_is_an_error_not_a_panic() {
         let err = load(r#"YOUTUBE_API_KEY = "key""#).expect_err("token is missing");
         assert!(err.to_string().contains("DISCORD_TOKEN"), "error: {err}");

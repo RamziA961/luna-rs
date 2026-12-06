@@ -62,7 +62,7 @@ fi
 
 step "Checking $HOST"
 remote "test -f $DIR/Secrets.toml" \
-  || die "$HOST:$DIR/Secrets.toml is missing; create it on the Pi first"
+  || die "$HOST:$DIR/Secrets.toml is missing; create it on the Pi from Secrets.example.toml first"
 
 commit=$(git rev-parse --short HEAD)
 if [[ -n "$(git status --porcelain)" ]]; then

@@ -1,4 +1,5 @@
 Secrets.*
+!Secrets*.example.toml
 .env
 /target
 

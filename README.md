@@ -40,17 +40,19 @@ It does what it says on the tin—nothing more, nothing less.
 
 ## Configuration
 
-To run the bot, you will need a Discord Bot Token and a YouTube API Key. These
-should be stored in a file named `Secrets.toml` located at the root of the
-project directory.
+To run the bot, you will need a Discord bot token and a YouTube API key, in a
+secrets file at the root of the project. Release builds (production) read
+`Secrets.toml`, and debug builds (the dev bot, `cargo run`) read
+`Secrets.dev.toml`, which also needs the ID of the server to register commands
+in. Both are gitignored. Start from the templates:
 
-Create the file and add your keys as follows:
-
-```toml
-# Secrets.toml
-DISCORD_TOKEN = "your_discord_bot_token_here"
-YOUTUBE_API_KEY = "your_youtube_api_key_here"
+```bash
+cp Secrets.example.toml Secrets.toml
+cp Secrets.dev.example.toml Secrets.dev.toml
 ```
+
+Environment variables of the same names (`DISCORD_TOKEN`, `YOUTUBE_API_KEY`,
+`GUILD_ID`) override the file.
 
 ## Development Tools with mise
 
