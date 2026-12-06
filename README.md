@@ -27,6 +27,7 @@ It does what it says on the tin—nothing more, nothing less.
   - [Development Workflow](#development-workflow)
 - [Production Build](#production-build)
   - [Running the Production Bot](#running-the-production-bot)
+  - [Deploying to a Raspberry Pi](#deploying-to-a-raspberry-pi)
 - [Observability](#observability)
   - [Spinning Up the Metrics Stack](#spinning-up-the-metrics-stack)
     - [Development with Telemetry](#development-with-telemetry)
@@ -39,17 +40,19 @@ It does what it says on the tin—nothing more, nothing less.
 
 ## Configuration
 
-To run the bot, you will need a Discord Bot Token and a YouTube API Key. These
-should be stored in a file named `Secrets.toml` located at the root of the
-project directory.
+To run the bot, you will need a Discord bot token and a YouTube API key, in a
+secrets file at the root of the project. Release builds (production) read
+`Secrets.toml`, and debug builds (the dev bot, `cargo run`) read
+`Secrets.dev.toml`, which also needs the ID of the server to register commands
+in. Both are gitignored. Start from the templates:
 
-Create the file and add your keys as follows:
-
-```toml
-# Secrets.toml
-DISCORD_TOKEN = "your_discord_bot_token_here"
-YOUTUBE_API_KEY = "your_youtube_api_key_here"
+```bash
+cp Secrets.example.toml Secrets.toml
+cp Secrets.dev.example.toml Secrets.dev.toml
 ```
+
+Environment variables of the same names (`DISCORD_TOKEN`, `YOUTUBE_API_KEY`,
+`GUILD_ID`) override the file.
 
 ## Development Tools with mise
 
@@ -132,6 +135,26 @@ To run the production pair in the background (detached mode):
 ```bash
 docker compose -f compose.prod.yaml up -d
 ```
+
+### Deploying to a Raspberry Pi
+
+`scripts/deploy.sh` (or `mise run deploy`) deploys the production bot, with
+metrics, to a Raspberry Pi or other arm64 host running Docker:
+
+1. Cross-compiles a static arm64 binary locally with `cargo zigbuild`, much
+   faster than compiling on the Pi. The tools come from `mise install`.
+2. Copies the binary, the `Dockerfile`, the compose files and `o11y/` to the
+   Pi over SSH.
+3. Builds the `prebuilt` image target there, which only adds the binary to the
+   runtime tools, keeping the old image as `luna-rs:previous`.
+4. Restarts the stack with `compose.prod.yaml` and `compose.o11y.yaml`, and
+   checks the bot stays up.
+
+The Pi keeps its own `Secrets.toml` in the deploy directory; the script never
+copies secrets. Say where to deploy in a `.env` file (gitignored; copy
+`.env.example`): `DEPLOY_HOST` is the Pi's SSH destination, and `DEPLOY_DIR`
+the directory in its home (default `luna-rs`).
+`mise run deploy:rollback` switches back to the previous image.
 
 ## Observability
 

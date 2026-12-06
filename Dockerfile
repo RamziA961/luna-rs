@@ -32,9 +32,8 @@ RUN touch src/main.rs && \
   fi
 
 
-# Stage 2: ultra-slim runtime image
-FROM alpine:3.19
-ARG BUILD_PROFILE
+# Stage 2: the runtime tools (ffmpeg, yt-dlp, bun), without the bot
+FROM alpine:3.19 AS runtime
 WORKDIR /app
 
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
@@ -59,6 +58,15 @@ RUN yt-dlp --version && bun --version
 RUN mkdir -p /etc/yt-dlp \
   && echo "--js-runtime bun" > /etc/yt-dlp/config
 
-COPY --from=builder /volume/target/output/${BUILD_PROFILE}/luna-rs .
-
 CMD ["./luna-rs"]
+
+# A binary compiled outside Docker, e.g. cross-compiled for the Raspberry Pi by
+# scripts/deploy.sh. Build with `--target prebuilt` from a context holding only
+# the `luna-rs` binary.
+FROM runtime AS prebuilt
+COPY luna-rs .
+
+# The default: the binary from the builder stage.
+FROM runtime
+ARG BUILD_PROFILE
+COPY --from=builder /volume/target/output/${BUILD_PROFILE}/luna-rs .

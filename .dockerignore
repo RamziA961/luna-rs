@@ -1,0 +1,7 @@
+# The image builds only from Cargo.toml, Cargo.lock and src/. Keep everything
+# else, secrets especially, out of the build context.
+target
+.git
+Secrets.*
+*.tar.gz
+.env

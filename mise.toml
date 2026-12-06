@@ -6,7 +6,11 @@
 
 [tools]
 # Same version as the Docker builder (rust:1.95-alpine in the Dockerfile).
-rust = { version = "1.95", components = "clippy,rustfmt" }
+rust = { version = "1.95", components = "clippy,rustfmt", targets = "aarch64-unknown-linux-musl" }
+# Cross-compiling for the Raspberry Pi (scripts/deploy.sh). cmake builds libopus.
+"cargo:cargo-zigbuild" = "0.24.1"
+zig = "0.17.1"
+cmake = "4.5.1"
 # The bot runs yt-dlp and ffmpeg for every track, and so do the stream-pipe integration tests.
 # yt-dlp tracks the newest release, because YouTube's anti-bot challenges change often and only
 # a current yt-dlp gets past them. New releases are used the day they come out (no minimum age),
@@ -80,3 +84,13 @@ run = "cargo test --test stream_pipeline -- --ignored"
 [tasks.ci]
 description = "Run every check CI runs"
 depends = ["lint", "test", "test:integration"]
+
+# --- Raspberry Pi ---
+
+[tasks.deploy]
+description = "Cross-compile and deploy to the Raspberry Pi (DEPLOY_HOST in .env)"
+run = "scripts/deploy.sh"
+
+[tasks."deploy:rollback"]
+description = "Go back to the image before the last deploy on the Pi"
+run = "scripts/deploy.sh --rollback"

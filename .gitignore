@@ -1,4 +1,6 @@
 Secrets.*
+!Secrets*.example.toml
+.env
 /target
 
 *.tar.gz
