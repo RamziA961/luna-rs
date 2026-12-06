@@ -46,9 +46,6 @@ jobs:
   integration:
     name: Integration tests
     runs-on: ubuntu-latest
-    env:
-      # Bump deliberately; yt-dlp changes often.
-      YT_DLP_VERSION: "2026.12.6"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -57,7 +54,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-          pipx install "yt-dlp==${YT_DLP_VERSION}"
+          # The newest yt-dlp, as the bot uses: a release that breaks the pipe should fail here.
+          pipx install yt-dlp
           ffmpeg -version | head -1
           yt-dlp --version
       # These tests run the real yt-dlp → ffmpeg pipe against locally served audio, so they
