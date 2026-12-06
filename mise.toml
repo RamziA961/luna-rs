@@ -8,10 +8,12 @@
 # Same version as the Docker builder (rust:1.95-alpine in the Dockerfile).
 rust = { version = "1.95", components = "clippy,rustfmt" }
 # The bot runs yt-dlp and ffmpeg for every track, and so do the stream-pipe integration tests.
-# Same yt-dlp version as the integration job in .github/workflows/ci.yml. Installed from PyPI with
-# uv, which is pinned so mise doesn't have to resolve it first.
+# yt-dlp tracks the newest release, because YouTube's anti-bot challenges change often and only
+# a current yt-dlp gets past them. New releases are used the day they come out (no minimum age),
+# and `mise run yt-dlp:update` (run before `run` and `test:integration`) upgrades it. Installed
+# from PyPI with uv, which is pinned so mise doesn't have to resolve it first.
 uv = "0.13.13"
-"pipx:yt-dlp" = "2026.12.6"
+"pipx:yt-dlp" = { version = "latest", minimum_release_age = "0s" }
 "conda:ffmpeg" = "9.1.0"
 # yt-dlp's JavaScript runtime for YouTube's challenges. 1.3.14 is the newest version yt-dlp
 # supports; newer ones make it warn on every track.
@@ -45,8 +47,13 @@ run = "docker compose -f compose.o11y.yaml down"
 
 # --- Local development ---
 
+[tasks."yt-dlp:update"]
+description = "Upgrade yt-dlp to the newest release"
+run = "mise upgrade --quiet pipx:yt-dlp"
+
 [tasks.run]
 description = "Run the bot locally with Secrets.dev.toml"
+depends = ["yt-dlp:update"]
 run = "cargo run --features o11y"
 
 [tasks.fmt]
@@ -67,6 +74,7 @@ run = "cargo test --all-features"
 
 [tasks."test:integration"]
 description = "Run the stream-pipe integration tests (needs yt-dlp and ffmpeg)"
+depends = ["yt-dlp:update"]
 run = "cargo test --test stream_pipeline -- --ignored"
 
 [tasks.ci]
