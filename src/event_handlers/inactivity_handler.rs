@@ -35,17 +35,24 @@ impl EventHandler for InactivityHandler {
             let bot_id = self.cache.current_user().id;
             let target_channel = guild.voice_states.get(&bot_id)?.channel_id?;
 
-            // Filter and count active human members inside our current channel
-            let human_count = guild
+            // Voice states from the initial guild snapshot carry no member data, so fall back to
+            // the member and user caches. Unknown users count as human so we never leave early.
+            let is_bot = |vs: &poise::serenity_prelude::VoiceState| {
+                vs.member
+                    .as_ref()
+                    .map(|m| m.user.bot)
+                    .or_else(|| guild.members.get(&vs.user_id).map(|m| m.user.bot))
+                    .or_else(|| self.cache.user(vs.user_id).map(|u| u.bot))
+                    .unwrap_or(false)
+            };
+
+            let has_humans = guild
                 .voice_states
                 .values()
-                .filter(|vs| {
-                    vs.channel_id == Some(target_channel)
-                        && vs.member.as_ref().is_some_and(|m| !m.user.bot)
-                })
-                .count();
+                .filter(|vs| vs.channel_id == Some(target_channel) && vs.user_id != bot_id)
+                .any(|vs| !is_bot(vs));
 
-            Some(human_count == 0)
+            Some(!has_humans)
         }
         .unwrap_or(false);
 
