@@ -29,8 +29,9 @@ pub async fn url(
     ctx: Context<'_>,
     #[description = "URL of the desired resource."] path: String,
 ) -> Result<(), RuntimeError> {
-    channel_actions::join_channel(ctx).await?;
+    // Joining voice can take seconds; defer first so Discord's 3 s response window isn't missed.
     ctx.defer().await.map_err(DiscordError::Gateway)?;
+    channel_actions::join_channel(ctx).await?;
 
     let metadata = ctx.data().youtube_client.process_url(&path).await;
 
@@ -58,8 +59,9 @@ pub async fn search(
 
     #[description = "Search query to the requested track or playlist."] query: String,
 ) -> Result<(), RuntimeError> {
-    channel_actions::join_channel(ctx).await?;
+    // Joining voice can take seconds; defer first so Discord's 3 s response window isn't missed.
     ctx.defer().await.map_err(DiscordError::Gateway)?;
+    channel_actions::join_channel(ctx).await?;
 
     let queue_element = match resource_type {
         Some(ResourceType::Track) | None => ctx

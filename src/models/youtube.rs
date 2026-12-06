@@ -28,6 +28,16 @@ const SINGLE_URI: &str = "https://youtube.com/watch?v=";
 const PLAYLIST_URI: &str = "https://youtube.com/playlist?list=";
 
 const PLAYLIST_CAP: u32 = 50;
+/// The most items the YouTube API returns in one page.
+const MAX_PAGE_SIZE: u32 = 50;
+
+/// How many items to request in the next page, or `None` once `collected` reaches `n_items`.
+fn next_page_size(collected: usize, n_items: u32) -> Option<u32> {
+    let remaining = (n_items as usize)
+        .checked_sub(collected)
+        .filter(|&r| r > 0)?;
+    Some(remaining.min(MAX_PAGE_SIZE as usize) as u32)
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum YoutubeError {
@@ -255,14 +265,14 @@ impl YoutubeClient {
         let mut page_token: Option<String> = None;
         let mut playlist_items = Vec::new();
 
-        loop {
+        while let Some(page_size) = next_page_size(playlist_items.len(), n_items) {
             let mut request = self
                 .client
                 .playlist_items()
                 .list(&vec!["snippet".to_string()])
                 .playlist_id(playlist_id)
                 .param("key", &self.api_key)
-                .max_results(n_items);
+                .max_results(page_size);
 
             if let Some(ref token) = page_token {
                 request = request.page_token(token);
@@ -279,17 +289,15 @@ impl YoutubeClient {
                 playlist_items.extend(valid_metadata);
             }
 
+            // Skipped items can leave a page short, so keep paging until n_items are collected or
+            // the playlist runs out.
             let Some(next_token) = response.next_page_token else {
                 break;
             };
-
-            if playlist_items.len() >= PLAYLIST_CAP as usize {
-                break;
-            }
-
             page_token = Some(next_token);
         }
 
+        playlist_items.truncate(n_items as usize);
         Ok(playlist_items)
     }
 
@@ -480,5 +488,26 @@ mod tests {
         assert_eq!(playlist_id(&short_link), None);
 
         assert_eq!(playlist_id("https://www.youtube.com/playlist"), None);
+    }
+
+    #[test]
+    fn page_size_asks_only_for_what_is_still_needed() {
+        use super::next_page_size;
+
+        // Radio asks for 10: one page of 10, not 50.
+        assert_eq!(next_page_size(0, 10), Some(10));
+        // Some items were skipped, so ask for the rest.
+        assert_eq!(next_page_size(7, 10), Some(3));
+        assert_eq!(next_page_size(10, 10), None);
+        assert_eq!(next_page_size(12, 10), None);
+    }
+
+    #[test]
+    fn page_size_is_capped_by_the_api_limit() {
+        use super::next_page_size;
+
+        assert_eq!(next_page_size(0, 120), Some(50));
+        assert_eq!(next_page_size(100, 120), Some(20));
+        assert_eq!(next_page_size(0, 0), None);
     }
 }
