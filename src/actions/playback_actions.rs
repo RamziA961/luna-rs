@@ -42,7 +42,6 @@ pub async fn start_queue_playback(ctx: &Context<'_>) -> Result<(), RuntimeError>
         channel,
         ctx.data().guild_map.clone(),
         manager.get_or_insert(guild_id),
-        ctx.data().youtube_client.clone(),
     );
 
     // The command's reply already announces the first track.

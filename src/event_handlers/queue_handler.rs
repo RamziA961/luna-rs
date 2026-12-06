@@ -7,7 +7,7 @@ use tracing::{error, instrument, trace};
 
 use crate::{
     embeds,
-    models::{GuildState, NextStep, VideoMetadata, YoutubeClient},
+    models::{GuildState, NextStep, TrackSource, VideoMetadata, mix},
     stream::YtDlpPipe,
 };
 
@@ -25,7 +25,6 @@ pub struct QueueHandler {
     guild_channel: GuildChannel,
     guild_map: Arc<RwLock<HashMap<String, GuildState>>>,
     handler: Arc<Mutex<songbird::Call>>,
-    youtube_client: YoutubeClient,
     generation: u64,
 }
 
@@ -36,7 +35,6 @@ impl QueueHandler {
         guild_channel: GuildChannel,
         guild_map: Arc<RwLock<HashMap<String, GuildState>>>,
         handler: Arc<Mutex<songbird::Call>>,
-        youtube_client: YoutubeClient,
     ) -> Self {
         Self {
             serenity_ctx,
@@ -44,7 +42,6 @@ impl QueueHandler {
             guild_channel,
             guild_map,
             handler,
-            youtube_client,
             generation: 0,
         }
     }
@@ -110,32 +107,29 @@ impl QueueHandler {
         }
     }
 
-    /// Fetches a track related to `seed` for radio mode, and returns it if it should still play.
+    /// Reads the YouTube Mix for the video `seed` into the radio pool, and returns its first
+    /// track if it should still play.
     async fn fetch_radio_track(&self, seed: &str, generation: u64) -> Option<VideoMetadata> {
-        trace!(%seed, "Queue empty. Radio mode active. Fetching related track.");
+        trace!(%seed, "Queue and radio pool empty. Fetching a YouTube Mix.");
 
-        let fetched = match self.youtube_client.get_related_video(seed).await {
-            Ok(track) => Some(track),
+        let mix = match mix::fetch_mix(seed).await {
+            Ok(tracks) => Some(tracks),
             Err(e) => {
-                error!(err = %e, "Radio mode failed to fetch a related track.");
+                error!(err = %e, "Radio mode failed to read a YouTube Mix.");
                 None
             }
         };
 
         let mut map_guard = self.guild_map.write().await;
         let state = map_guard.get_mut(&self.guild_key())?;
-        if state
-            .playback_state
-            .radio_track_fetched(generation, fetched.clone())
-        {
-            fetched
-        } else {
+        let next = state.playback_state.radio_mix_fetched(generation, mix);
+        if next.is_none() {
             trace!(
                 generation,
-                "Discarding radio result; playback moved on or the fetch failed."
+                "No radio track to play; the Mix failed, had nothing new, or playback moved on."
             );
-            None
         }
+        next
     }
 }
 
@@ -158,9 +152,16 @@ impl EventHandler for QueueHandler {
             NextStep::Stop => {
                 trace!("No track to play, stopping playback.");
             }
-            NextStep::Play { track, generation } => {
-                trace!(?track, "Next track resolved for playback.");
-                let embed = embeds::create_playing_track_embed(&track);
+            NextStep::Play {
+                track,
+                generation,
+                source,
+            } => {
+                trace!(?track, ?source, "Next track resolved for playback.");
+                let embed = match source {
+                    TrackSource::Queue => embeds::create_playing_track_embed(&track),
+                    TrackSource::Radio => embeds::create_radio_playing_embed(&track),
+                };
                 self.play(track, generation, Some(embed)).await;
             }
             NextStep::FetchRadio { seed, generation } => {

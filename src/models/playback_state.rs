@@ -18,9 +18,40 @@ pub struct PlaybackState {
 
 #[derive(Debug, Clone, Default)]
 pub enum RadioMode {
-    On(Option<String>),
+    On(RadioState),
     #[default]
     Off,
+}
+
+/// How many recently played tracks radio remembers, so a new Mix doesn't repeat them.
+const RECENT_LIMIT: usize = 100;
+
+#[derive(Debug, Clone, Default)]
+pub struct RadioState {
+    /// Video ID of the track the next Mix is built from: the last track played.
+    seed: Option<String>,
+    /// Tracks from the current Mix that haven't played yet.
+    pool: VecDeque<VideoMetadata>,
+    /// IDs of recently played tracks, newest last.
+    recent: VecDeque<String>,
+}
+
+impl RadioState {
+    fn played(&mut self, track: &VideoMetadata) {
+        self.seed = Some(track.id.clone());
+        self.recent.retain(|id| id != &track.id);
+        self.recent.push_back(track.id.clone());
+        if self.recent.len() > RECENT_LIMIT {
+            self.recent.pop_front();
+        }
+    }
+}
+
+/// Where a track to play came from, which decides how it is announced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackSource {
+    Queue,
+    Radio,
 }
 
 /// What the end-event handler should do after the current track ends.
@@ -28,13 +59,14 @@ pub enum RadioMode {
 pub enum NextStep {
     /// The event belongs to a track that is no longer current (stopped, reset or replaced).
     Stale,
-    /// Play this track from the queue.
+    /// Play this track, from the queue or from the radio pool.
     Play {
         track: VideoMetadata,
         generation: u64,
+        source: TrackSource,
     },
-    /// The queue is empty and radio is on: fetch a track related to `seed`, then call
-    /// [`PlaybackState::radio_track_fetched`] with `generation`.
+    /// The queue and the radio pool are empty and radio is on: fetch the Mix for the video `seed`,
+    /// then call [`PlaybackState::radio_mix_fetched`] with `generation`.
     FetchRadio { seed: String, generation: u64 },
     /// Nothing left to play.
     Stop,
@@ -69,10 +101,10 @@ impl PlaybackState {
     pub fn set_current_track(&mut self, current_track: Option<VideoMetadata>) {
         self.current_track = current_track;
 
-        if let RadioMode::On(ref mut seed) = self.radio_mode
+        if let RadioMode::On(radio) = &mut self.radio_mode
             && let Some(t) = &self.current_track
         {
-            *seed = Some(t.url.clone());
+            radio.played(t);
         }
     }
 
@@ -127,6 +159,12 @@ impl PlaybackState {
 
     pub fn play_next(&mut self) {
         let next = self.dequeue();
+        // A queued track takes over from radio: the next Mix should follow it, not the old pool.
+        if next.is_some()
+            && let RadioMode::On(radio) = &mut self.radio_mode
+        {
+            radio.pool.clear();
+        }
         self.generation += 1;
         self.set_playing(next.is_some());
         self.set_current_track(next);
@@ -141,11 +179,16 @@ impl PlaybackState {
         self.generation == generation
     }
 
-    /// The track that will play after the current one, without consuming it.
+    /// The track that will play after the current one, without consuming it: the next queued
+    /// track, or else the next track in the radio pool.
     pub fn peek_next_track(&self) -> Option<&VideoMetadata> {
-        match self.queue.front()? {
-            QueueElement::Track(t) => Some(t),
-            QueueElement::Playlist(p) => p.items.front(),
+        match self.queue.front() {
+            Some(QueueElement::Track(t)) => Some(t),
+            Some(QueueElement::Playlist(p)) => p.items.front(),
+            None => match &self.radio_mode {
+                RadioMode::On(radio) => radio.pool.front(),
+                RadioMode::Off => None,
+            },
         }
     }
 
@@ -170,13 +213,31 @@ impl PlaybackState {
         let generation = self.generation;
 
         if let Some(track) = self.current_track.clone() {
-            return NextStep::Play { track, generation };
+            return NextStep::Play {
+                track,
+                generation,
+                source: TrackSource::Queue,
+            };
         }
 
-        match self.get_radio_seed() {
+        let RadioMode::On(radio) = &mut self.radio_mode else {
+            return NextStep::Stop;
+        };
+
+        if let Some(track) = radio.pool.pop_front() {
+            self.set_current_track(Some(track.clone()));
+            self.playing = true;
+            return NextStep::Play {
+                track,
+                generation,
+                source: TrackSource::Radio,
+            };
+        }
+
+        match radio.seed.clone() {
             Some(seed) => {
-                // Stay marked as playing while the related track is fetched, so a /play in the
-                // meantime queues behind it instead of starting a second track.
+                // Stay marked as playing while the Mix is fetched, so a /play in the meantime
+                // queues behind the radio track instead of starting a second track.
                 self.playing = true;
                 NextStep::FetchRadio { seed, generation }
             }
@@ -184,24 +245,37 @@ impl PlaybackState {
         }
     }
 
-    /// Records the result of a radio fetch started by [`NextStep::FetchRadio`]. Returns `true` if
-    /// the track should be played; `false` if the fetch failed or playback moved on meanwhile.
-    pub fn radio_track_fetched(&mut self, generation: u64, track: Option<VideoMetadata>) -> bool {
+    /// Records the result of a Mix fetch started by [`NextStep::FetchRadio`]: recently played
+    /// tracks are dropped, the rest become the radio pool, and the first of them is returned to
+    /// play. Returns `None` if the fetch failed, left nothing new, or playback moved on meanwhile.
+    pub fn radio_mix_fetched(
+        &mut self,
+        generation: u64,
+        mix: Option<Vec<VideoMetadata>>,
+    ) -> Option<VideoMetadata> {
         if !self.is_current_generation(generation) {
-            return false;
+            return None;
         }
 
-        match track {
+        let next = match (&mut self.radio_mode, mix) {
+            (RadioMode::On(radio), Some(mix)) => {
+                radio.pool = mix
+                    .into_iter()
+                    .filter(|t| !radio.recent.contains(&t.id))
+                    .collect();
+                radio.pool.pop_front()
+            }
+            _ => None,
+        };
+
+        match &next {
             Some(track) => {
-                self.set_current_track(Some(track));
+                self.set_current_track(Some(track.clone()));
                 self.playing = true;
-                true
             }
-            None => {
-                self.playing = false;
-                false
-            }
+            None => self.playing = false,
         }
+        next
     }
 
     pub fn toggle_radio_mode(&mut self) {
@@ -210,14 +284,19 @@ impl PlaybackState {
                 self.radio_mode = RadioMode::Off;
             }
             RadioMode::Off => {
-                self.radio_mode = RadioMode::On(self.current_track.as_ref().map(|t| t.url.clone()));
+                let mut radio = RadioState::default();
+                if let Some(track) = &self.current_track {
+                    radio.played(track);
+                }
+                self.radio_mode = RadioMode::On(radio);
             }
         }
     }
 
+    /// Video ID of the track radio will build its next Mix from.
     pub fn get_radio_seed(&self) -> Option<String> {
-        if let RadioMode::On(seed) = &self.radio_mode {
-            seed.clone()
+        if let RadioMode::On(radio) = &self.radio_mode {
+            radio.seed.clone()
         } else {
             None
         }
@@ -241,7 +320,7 @@ impl PlaybackState {
 mod tests {
     use std::collections::VecDeque;
 
-    use super::{NextStep, PlaybackState};
+    use super::{NextStep, PlaybackState, TrackSource};
     use crate::models::{PlaylistMetadata, QueueElement, VideoMetadata};
 
     fn track(id: &str) -> VideoMetadata {
@@ -366,23 +445,14 @@ mod tests {
 
         state.toggle_radio_mode();
         assert!(state.is_radio_mode_enabled());
-        assert_eq!(
-            state.get_radio_seed().as_deref(),
-            Some("https://youtube.com/watch?v=a")
-        );
+        assert_eq!(state.get_radio_seed().as_deref(), Some("a"));
 
         state.play_next();
-        assert_eq!(
-            state.get_radio_seed().as_deref(),
-            Some("https://youtube.com/watch?v=b")
-        );
+        assert_eq!(state.get_radio_seed().as_deref(), Some("b"));
 
         // Running out of tracks keeps the last seed, so radio can pick a related one.
         state.play_next();
-        assert_eq!(
-            state.get_radio_seed().as_deref(),
-            Some("https://youtube.com/watch?v=b")
-        );
+        assert_eq!(state.get_radio_seed().as_deref(), Some("b"));
     }
 
     #[test]
@@ -394,10 +464,7 @@ mod tests {
 
         state.enqueue(QueueElement::Track(track("a")));
         state.play_next();
-        assert_eq!(
-            state.get_radio_seed().as_deref(),
-            Some("https://youtube.com/watch?v=a")
-        );
+        assert_eq!(state.get_radio_seed().as_deref(), Some("a"));
     }
 
     #[test]
@@ -469,11 +536,13 @@ mod tests {
         let NextStep::Play {
             track: next,
             generation: next_gen,
+            source,
         } = state.on_track_end(generation)
         else {
             panic!("expected the next queued track");
         };
         assert_eq!(next.id, "b");
+        assert_eq!(source, TrackSource::Queue);
         assert!(next_gen > generation);
         assert_eq!(current_id(&state), Some("b"));
     }
@@ -527,61 +596,130 @@ mod tests {
         );
     }
 
-    #[test]
-    fn empty_queue_with_radio_fetches_a_related_track() {
-        let mut state = PlaybackState::default();
+    /// Plays `a` with radio on and ends it, returning the generation of the Mix fetch.
+    fn radio_fetch_after_a(state: &mut PlaybackState) -> u64 {
         state.enqueue(QueueElement::Track(track("a")));
-        let generation = started(&mut state);
+        let generation = started(state);
         state.toggle_radio_mode();
 
-        let NextStep::FetchRadio {
-            seed,
-            generation: fetch_gen,
-        } = state.on_track_end(generation)
-        else {
+        let NextStep::FetchRadio { seed, generation } = state.on_track_end(generation) else {
             panic!("expected a radio fetch");
         };
-        assert_eq!(seed, track("a").url);
+        assert_eq!(seed, "a", "the Mix is built from the last track's video ID");
+        generation
+    }
+
+    fn mix(ids: &[&str]) -> Option<Vec<VideoMetadata>> {
+        Some(ids.iter().map(|id| track(id)).collect())
+    }
+
+    #[test]
+    fn empty_queue_with_radio_fetches_a_mix() {
+        let mut state = PlaybackState::default();
+        let generation = radio_fetch_after_a(&mut state);
         assert!(
             state.is_playing(),
             "stays busy so /play queues behind the radio track"
         );
         assert!(state.start_if_idle().is_none());
 
-        assert!(state.radio_track_fetched(fetch_gen, Some(track("r"))));
-        assert_eq!(current_id(&state), Some("r"));
-        assert_eq!(state.get_radio_seed(), Some(track("r").url));
+        let first = state.radio_mix_fetched(generation, mix(&["r1", "r2", "r3"]));
+        assert_eq!(first.map(|t| t.id), Some("r1".to_string()));
+        assert_eq!(current_id(&state), Some("r1"));
+        assert_eq!(state.get_radio_seed().as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn later_radio_tracks_come_from_the_pool_without_a_fetch() {
+        let mut state = PlaybackState::default();
+        let generation = radio_fetch_after_a(&mut state);
+        state.radio_mix_fetched(generation, mix(&["r1", "r2"]));
+
+        let NextStep::Play {
+            track,
+            generation,
+            source,
+        } = state.on_track_end(generation)
+        else {
+            panic!("expected the next pool track");
+        };
+        assert_eq!(track.id, "r2");
+        assert_eq!(source, TrackSource::Radio);
+
+        // Pool used up: the next Mix is built from the last radio track.
+        let NextStep::FetchRadio { seed, .. } = state.on_track_end(generation) else {
+            panic!("expected a new Mix once the pool is empty");
+        };
+        assert_eq!(seed, "r2");
+    }
+
+    #[test]
+    fn a_new_mix_skips_recently_played_tracks() {
+        let mut state = PlaybackState::default();
+        let generation = radio_fetch_after_a(&mut state);
+        state.radio_mix_fetched(generation, mix(&["r1"]));
+
+        let NextStep::FetchRadio { generation, .. } = state.on_track_end(generation) else {
+            panic!("expected a radio fetch");
+        };
+        // A Mix of r1 typically contains a, which played before it.
+        let next = state.radio_mix_fetched(generation, mix(&["a", "r1", "r4"]));
+        assert_eq!(next.map(|t| t.id), Some("r4".to_string()));
+    }
+
+    #[test]
+    fn a_mix_with_nothing_new_goes_idle() {
+        let mut state = PlaybackState::default();
+        let generation = radio_fetch_after_a(&mut state);
+
+        assert!(state.radio_mix_fetched(generation, mix(&["a"])).is_none());
+        assert!(!state.is_playing());
     }
 
     #[test]
     fn failed_radio_fetch_goes_idle() {
         let mut state = PlaybackState::default();
-        state.enqueue(QueueElement::Track(track("a")));
-        let generation = started(&mut state);
-        state.toggle_radio_mode();
+        let generation = radio_fetch_after_a(&mut state);
 
-        let NextStep::FetchRadio { generation, .. } = state.on_track_end(generation) else {
-            panic!("expected a radio fetch");
-        };
-        assert!(!state.radio_track_fetched(generation, None));
+        assert!(state.radio_mix_fetched(generation, None).is_none());
         assert!(!state.is_playing());
     }
 
     #[test]
     fn radio_result_after_stop_is_discarded() {
         let mut state = PlaybackState::default();
-        state.enqueue(QueueElement::Track(track("a")));
-        let generation = started(&mut state);
-        state.toggle_radio_mode();
-
-        let NextStep::FetchRadio { generation, .. } = state.on_track_end(generation) else {
-            panic!("expected a radio fetch");
-        };
+        let generation = radio_fetch_after_a(&mut state);
         state.reset();
 
-        assert!(!state.radio_track_fetched(generation, Some(track("r"))));
+        assert!(state.radio_mix_fetched(generation, mix(&["r1"])).is_none());
         assert!(state.get_current_track().is_none());
         assert!(!state.is_playing());
+    }
+
+    #[test]
+    fn a_queued_track_replaces_the_radio_pool() {
+        let mut state = PlaybackState::default();
+        let generation = radio_fetch_after_a(&mut state);
+        state.radio_mix_fetched(generation, mix(&["r1", "r2"]));
+        assert_eq!(state.peek_next_track().map(|t| t.id.as_str()), Some("r2"));
+
+        state.enqueue(QueueElement::Track(track("q")));
+        assert_eq!(
+            state.peek_next_track().map(|t| t.id.as_str()),
+            Some("q"),
+            "the queue comes before the pool"
+        );
+
+        let NextStep::Play { generation, .. } = state.on_track_end(generation) else {
+            panic!("expected the queued track");
+        };
+        assert_eq!(current_id(&state), Some("q"));
+
+        // Radio now follows the queued track instead of finishing the old Mix.
+        let NextStep::FetchRadio { seed, .. } = state.on_track_end(generation) else {
+            panic!("expected a new Mix seeded by the queued track");
+        };
+        assert_eq!(seed, "q");
     }
 
     #[test]
