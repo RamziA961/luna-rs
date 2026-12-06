@@ -62,12 +62,12 @@ impl Debug for YoutubeClient {
 }
 
 impl YoutubeClient {
-    pub async fn new(api_key: &str) -> Self {
+    pub fn new(api_key: &str) -> Self {
         let client = Client::builder(TokioExecutor::new());
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
             .unwrap()
-            .https_or_http()
+            .https_only()
             .enable_http1()
             .build();
 

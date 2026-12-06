@@ -1,7 +1,7 @@
 use super::{YoutubeError, metadata_utils};
 use google_youtube3::api::{PlaylistItem, SearchResult, Video};
 use std::fmt::Display;
-use tracing::{error, instrument, trace};
+use tracing::{debug, error, instrument, trace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoMetadata {
@@ -93,7 +93,8 @@ impl TryFrom<&PlaylistItem> for VideoMetadata {
             metadata_utils::extract_thumbnail(snippet.thumbnails.as_ref()),
         )
         .ok_or_else(|| {
-            error!("PlaylistItem to VideoMetadata conversion failed.");
+            // Deleted and private videos stay in playlists without their details; callers skip them.
+            debug!("PlaylistItem to VideoMetadata conversion failed.");
             YoutubeError::Conversion
         })
     }

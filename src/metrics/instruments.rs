@@ -10,6 +10,11 @@ macro_rules! luna_metric_counter {
             "target" => $target
             $(, $key => $val)*
         ).increment(1);
+        // See luna_metric_counter_increment.
+        #[cfg(not(feature = "o11y"))]
+        let _ = || {
+            let _ = (&$category, &$target $(, &$val)*);
+        };
     };
 }
 
