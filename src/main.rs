@@ -22,7 +22,13 @@ async fn main() -> Result<(), LunaError> {
         info!("Metrics server started at {METRICS_ADDR}");
     }
 
-    let vars = configuration::ConfigurationVariables::new();
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("No other rustls crypto provider is installed before this point.");
+
+    let vars = configuration::ConfigurationVariables::new().inspect_err(|e| {
+        error!(err = %e, "Failed to load configuration.");
+    })?;
 
     info!("Starting luna-rs v{}", env!("CARGO_PKG_VERSION"));
     let mut server = server::Server::new(vars).await;

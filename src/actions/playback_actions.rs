@@ -251,36 +251,32 @@ pub async fn show_queue(ctx: &Context<'_>) -> Result<(), RuntimeError> {
         .guild_id()
         .ok_or(InternalError::GuildInformationMissing)?;
 
-    let queue_info = {
+    let (next_tracks, n_tracks, n_items) = {
         let map_guard = ctx.data().guild_map.read().await;
         let guild_state = map_guard
             .get(&guild_id.to_string())
             .ok_or(InternalError::BadGuildState)?;
 
-        Some((
+        (
             guild_state.playback_state.next_items_queued(5),
             guild_state.playback_state.number_of_tracks_queued(),
             guild_state.playback_state.number_of_items_queued(),
-        ))
-    };
-
-    let Some((next_tracks, n_tracks, n_items)) = queue_info else {
-        return Err(RuntimeError::User("The queue is empty.".to_string()));
+        )
     };
 
     if n_items == 0 {
         return Err(RuntimeError::User("The queue is empty.".to_string()));
-    } else {
-        ctx.send(
-            poise::CreateReply::default().embed(embeds::create_queue_overview_embed(
-                &next_tracks,
-                n_tracks,
-                n_items,
-            )),
-        )
-        .await
-        .map_err(DiscordError::Gateway)?;
     }
+
+    ctx.send(
+        poise::CreateReply::default().embed(embeds::create_queue_overview_embed(
+            &next_tracks,
+            n_tracks,
+            n_items,
+        )),
+    )
+    .await
+    .map_err(DiscordError::Gateway)?;
 
     Ok(())
 }
@@ -299,7 +295,6 @@ pub async fn toggle_radio_mode(ctx: &Context<'_>) -> Result<(), RuntimeError> {
             .ok_or(InternalError::GuildInformationMissing)?;
 
         guild_state.playback_state.toggle_radio_mode();
-        guild_state.playback_state.is_radio_mode_enabled();
 
         (
             guild_state.playback_state.is_radio_mode_enabled(),

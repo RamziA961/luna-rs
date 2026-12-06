@@ -17,7 +17,6 @@ pub type Context<'a> = poise::Context<'a, ServerState, RuntimeError>;
 
 #[derive(Debug, Clone)]
 pub struct ServerState {
-    pub configuration_variables: ConfigurationVariables,
     pub youtube_client: models::YoutubeClient,
     pub guild_map: Arc<RwLock<HashMap<String, models::GuildState>>>,
 }
@@ -137,16 +136,11 @@ impl Server {
         fw: &poise::Framework<ServerState, RuntimeError>,
         vars: ConfigurationVariables,
     ) -> Result<ServerState, RuntimeError> {
-        // Initialize crypto provider
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .expect("Failed to install rustls crypto provider");
-
         // Register Commands
         Self::register_commands(ctx, &fw.options().commands, &vars).await?;
 
         // Initialize State
-        let youtube_client = models::YoutubeClient::new(vars.youtube_api_key()).await;
+        let youtube_client = models::YoutubeClient::new(vars.youtube_api_key());
         let guild_map = Arc::new(RwLock::new(HashMap::new()));
 
         {
@@ -156,7 +150,6 @@ impl Server {
 
         Ok(ServerState {
             youtube_client,
-            configuration_variables: vars,
             guild_map,
         })
     }
@@ -164,10 +157,7 @@ impl Server {
     /// Defines the required Discord Gateway intents.
     fn intents() -> serenity_prelude::GatewayIntents {
         use serenity_prelude::GatewayIntents;
-        GatewayIntents::non_privileged()
-            | GatewayIntents::GUILD_VOICE_STATES
-            | GatewayIntents::GUILD_MEMBERS
-            | GatewayIntents::GUILD_PRESENCES
+        GatewayIntents::non_privileged() | GatewayIntents::GUILD_VOICE_STATES
     }
 
     /// Handles registering commands globally or to a specific dev guild based on build profile.
@@ -179,13 +169,15 @@ impl Server {
         #[cfg(debug_assertions)]
         {
             info!("Registering commands to Dev Guild...");
-            let guild_id = serenity_prelude::GuildId::new(vars.dev_guild_id() as u64);
+            let guild_id = serenity_prelude::GuildId::new(vars.dev_guild_id());
             poise::builtins::register_in_guild(&ctx.http, commands, guild_id)
                 .await
                 .map_err(DiscordError::Gateway)?;
         }
         #[cfg(not(debug_assertions))]
         {
+            // Only debug builds register to the dev guild from the configuration.
+            let _ = vars;
             info!("Registering commands Globally...");
             poise::builtins::register_globally(ctx, commands)
                 .await
@@ -196,103 +188,26 @@ impl Server {
 
     /// Global framework error handler.
     async fn error_handler(err: FrameworkError<'_, ServerState, RuntimeError>) {
-        // TODO: Explore simplifying with spans?
         match err {
             FrameworkError::Command { error, ctx, .. } => {
-                let command_name = ctx.command().name.clone();
-                let user_id = ctx.author().id.get();
-                let guild_id = ctx.guild_id().map(|id| id.get()).unwrap_or(0);
-
-                let user_response = match error {
-                    RuntimeError::User(msg) => {
-                        info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "User error: {msg}");
-                        luna_metric_counter!(
-                            CommandErrorsTotal,
-                            "user_error",
-                            "command",
-                            "command" => command_name,
-                            "user" => user_id.to_string(),
-                            "guild" => guild_id.to_string(),
-                        );
-                        msg
-                    }
-                    RuntimeError::Unimplemented => {
-                        "Sorry, this feature is planned but not implemented yet.".to_string()
-                    }
-                    // Hide internals
-                    internal_fault => {
-                        error!(
-                            command=%command_name,
-                            user_id=%user_id,
-                            guild_id=%guild_id,
-                            err=%internal_fault,
-                            "System error during command execution."
-                        );
-
-                        luna_metric_counter!(
-                            CommandErrorsTotal,
-                            "internal_error",
-                            "command",
-                            "command" => command_name,
-                            "user" => user_id.to_string(),
-                            "guild" => guild_id.to_string(),
-                        );
-
-                        "An unexpected internal error occurred while processing your request."
-                            .to_string()
-                    }
-                };
-                let reply = poise::CreateReply::default()
-                    .embed(crate::embeds::create_error_embed(&user_response));
-
-                if let Err(e) = ctx.send(reply).await {
-                    error!(err=%e, user_id=%user_id, guild_id=%guild_id, "Failed to send error embed to user.");
-                }
+                let response = Self::report_failure(&ctx, error, FailedStage::Command);
+                Self::reply_with_error(&ctx, &response).await;
             }
 
             FrameworkError::CommandCheckFailed { error, ctx, .. } => {
-                let command_name = ctx.command().name.clone();
-                let user_id = ctx.author().id.get();
-                let guild_id = ctx.guild_id().map(|id| id.get()).unwrap_or(0);
-
-                let user_response = if let Some(err) = error {
-                    match err {
-                        RuntimeError::User(msg) => {
-                            info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "Check failed (User): {msg}");
-                            luna_metric_counter!(
-                                CommandErrorsTotal,
-                                "checks_failed",
-                                "command",
-                                "command" => command_name,
-                                "user" => user_id.to_string(),
-                                "guild" => guild_id.to_string(),
-                            );
-
-                            msg
-                        }
-                        internal_fault => {
-                            error!(command=%command_name, user_id=%user_id, guild_id=%guild_id, err=%internal_fault, "Check failed (Internal).");
-                            luna_metric_counter!(
-                                CommandErrorsTotal,
-                                "internal_fault",
-                                "command",
-                                "command" => command_name,
-                                "user" => user_id.to_string(),
-                                "guild" => guild_id.to_string(),
-                            );
-
-                            "An unexpected error occurred during command validation.".to_string()
-                        }
+                let response = match error {
+                    Some(error) => Self::report_failure(&ctx, error, FailedStage::Check),
+                    None => {
+                        info!(
+                            command = %ctx.command().name,
+                            user_id = %ctx.author().id.get(),
+                            guild_id = %ctx.guild_id().map(|id| id.get()).unwrap_or(0),
+                            "Check failed silently."
+                        );
+                        "You do not meet the requirements to run this command.".to_string()
                     }
-                } else {
-                    info!(command=%command_name, user_id=%user_id, guild_id=%guild_id, "Check failed silently.");
-                    "You do not meet the requirements to run this command.".to_string()
                 };
-
-                let reply = poise::CreateReply::default()
-                    .embed(crate::embeds::create_error_embed(&user_response));
-
-                let _ = ctx.send(reply).await;
+                Self::reply_with_error(&ctx, &response).await;
             }
 
             FrameworkError::EventHandler { error, event, .. } => {
@@ -315,4 +230,69 @@ impl Server {
             }
         }
     }
+
+    /// Logs and counts a failed command or check, and returns the message to show the user.
+    /// User errors are shown as they are; anything else is hidden behind a generic message.
+    fn report_failure(ctx: &Context<'_>, error: RuntimeError, stage: FailedStage) -> String {
+        let command = ctx.command().name.clone();
+        let user_id = ctx.author().id.get();
+        let guild_id = ctx.guild_id().map(|id| id.get()).unwrap_or(0);
+
+        let (category, response) = match (error, stage) {
+            (RuntimeError::User(msg), FailedStage::Command) => {
+                info!(command = %command, user_id = %user_id, guild_id = %guild_id, "User error: {msg}");
+                ("user_error", msg)
+            }
+            (RuntimeError::User(msg), FailedStage::Check) => {
+                info!(command = %command, user_id = %user_id, guild_id = %guild_id, "Check failed (User): {msg}");
+                ("checks_failed", msg)
+            }
+            (internal, FailedStage::Command) => {
+                error!(command = %command, user_id = %user_id, guild_id = %guild_id, err = %internal, "System error during command execution.");
+                (
+                    "internal_error",
+                    "An unexpected internal error occurred while processing your request."
+                        .to_string(),
+                )
+            }
+            (internal, FailedStage::Check) => {
+                error!(command = %command, user_id = %user_id, guild_id = %guild_id, err = %internal, "Check failed (Internal).");
+                (
+                    "internal_fault",
+                    "An unexpected error occurred during command validation.".to_string(),
+                )
+            }
+        };
+
+        // Labelled by guild but not by user: user IDs would grow the number of series without
+        // limit, while guild labels allow per-server dashboards.
+        luna_metric_counter!(
+            CommandErrorsTotal,
+            category,
+            "command",
+            "command" => command,
+            "guild" => guild_id.to_string(),
+        );
+
+        response
+    }
+
+    async fn reply_with_error(ctx: &Context<'_>, message: &str) {
+        let reply = poise::CreateReply::default().embed(crate::embeds::create_error_embed(message));
+        if let Err(e) = ctx.send(reply).await {
+            error!(
+                err = %e,
+                user_id = %ctx.author().id.get(),
+                guild_id = %ctx.guild_id().map(|id| id.get()).unwrap_or(0),
+                "Failed to send error embed to user."
+            );
+        }
+    }
+}
+
+/// Where a command failed, which decides how the failure is labelled and described.
+#[derive(Clone, Copy)]
+enum FailedStage {
+    Command,
+    Check,
 }

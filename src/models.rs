@@ -19,6 +19,8 @@ use crate::models::youtube::YoutubeError;
 pub enum LunaError {
     #[error("Initialization Failure. {0}")]
     Initialization(#[from] std::io::Error),
+    #[error("Configuration Error. {0}")]
+    Configuration(#[from] config::ConfigError),
     #[error("Runtime Error. {0}")]
     Runtime(#[from] Box<RuntimeError>),
 }
@@ -36,9 +38,6 @@ pub enum RuntimeError {
 
     #[error("{0}")]
     User(String),
-
-    #[error("Sorry this feature is planned but not implemented yet.")]
-    Unimplemented,
 }
 
 #[derive(thiserror::Error, Debug)]

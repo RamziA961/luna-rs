@@ -186,31 +186,23 @@ pub fn create_radio_embed(
     is_enabled: bool,
     seed_track: Option<&VideoMetadata>,
 ) -> serenity_prelude::CreateEmbed {
-    let mut embed = create_embed_template()
-        .title("Radio Mode")
-        .description(format!(
-            "Radio mode is now **{}**.",
-            if is_enabled { "ON" } else { "OFF" }
-        ));
+    let embed = create_embed_template().title("Radio Mode");
 
-    if is_enabled {
-        if let Some(track) = seed_track {
-            embed = embed
-                .field(
-                    "Anchored To",
-                    format!("[{}]({})", track.title, track.url),
-                    false,
-                )
-                .field("Channel", &track.channel, true)
-                .thumbnail(track.thumbnail_url.to_string());
-        } else {
-            embed = embed.description(
-                "Radio mode is **ON**.\nIt will start automatically queueing tracks once playback begins.",
-            );
-        }
+    match (is_enabled, seed_track) {
+        (false, _) => embed.description("Radio mode is now **OFF**."),
+        (true, Some(track)) => embed
+            .description("Radio mode is now **ON**.")
+            .field(
+                "Anchored To",
+                format!("[{}]({})", track.title, track.url),
+                false,
+            )
+            .field("Channel", &track.channel, true)
+            .thumbnail(track.thumbnail_url.to_string()),
+        (true, None) => embed.description(
+            "Radio mode is **ON**.\nIt will start automatically queueing tracks once playback begins.",
+        ),
     }
-
-    embed
 }
 
 pub fn create_radio_playing_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
