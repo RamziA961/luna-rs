@@ -5,8 +5,8 @@
 #   mise run dev:up    build and start the bot in Docker with Secrets.dev.toml
 
 [tools]
-# Same version as the Docker builder (rust:1.95-alpine in the Dockerfile).
-rust = { version = "1.95", components = "clippy,rustfmt", targets = "aarch64-unknown-linux-musl" }
+# Same version as the Docker builder (rust:1.100-alpine3.24 in the Dockerfile).
+rust = { version = "1.100", components = "clippy,rustfmt", targets = "aarch64-unknown-linux-musl" }
 # Cross-compiling for the Raspberry Pi (scripts/deploy.sh). cmake builds libopus.
 "cargo:cargo-zigbuild" = "0.24.1"
 zig = "0.17.1"
