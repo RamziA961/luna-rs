@@ -59,3 +59,92 @@ pub fn assemble_playlist_metadata(
         items: VecDeque::new(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use google_youtube3::api::Thumbnail;
+
+    fn thumb(url: &str) -> Option<Thumbnail> {
+        Some(Thumbnail {
+            url: Some(url.to_string()),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn live_stream_detection() {
+        assert!(!is_live_stream(None));
+        assert!(!is_live_stream(Some(&"none".to_string())));
+        assert!(is_live_stream(Some(&"live".to_string())));
+        assert!(is_live_stream(Some(&"upcoming".to_string())));
+    }
+
+    #[test]
+    fn thumbnail_prefers_highest_resolution() {
+        let details = ThumbnailDetails {
+            default: thumb("default"),
+            medium: thumb("medium"),
+            high: thumb("high"),
+            maxres: thumb("maxres"),
+            ..Default::default()
+        };
+        assert_eq!(extract_thumbnail(Some(&details)), Some("maxres"));
+
+        let details = ThumbnailDetails {
+            default: thumb("default"),
+            medium: thumb("medium"),
+            ..Default::default()
+        };
+        assert_eq!(extract_thumbnail(Some(&details)), Some("medium"));
+    }
+
+    #[test]
+    fn thumbnail_missing() {
+        assert_eq!(extract_thumbnail(None), None);
+        assert_eq!(extract_thumbnail(Some(&ThumbnailDetails::default())), None);
+    }
+
+    #[test]
+    fn video_metadata_decodes_entities_and_builds_url() {
+        let metadata = assemble_metadata(
+            Some("dQw4w9WgXcQ"),
+            Some("Rock &amp; Roll &#39;Live&#39;"),
+            Some("Tom &quot;T&quot;"),
+            Some("https://i.ytimg.com/thumb.jpg"),
+        )
+        .expect("all fields present");
+
+        assert_eq!(metadata.title, "Rock & Roll 'Live'");
+        assert_eq!(metadata.channel, "Tom \"T\"");
+        assert_eq!(metadata.url, "https://youtube.com/watch?v=dQw4w9WgXcQ");
+    }
+
+    #[test]
+    fn video_metadata_requires_every_field() {
+        let full = [Some("id"), Some("title"), Some("channel"), Some("thumb")];
+        for missing in 0..full.len() {
+            let mut fields = full;
+            fields[missing] = None;
+            assert!(
+                assemble_metadata(fields[0], fields[1], fields[2], fields[3]).is_none(),
+                "missing field index {missing}"
+            );
+        }
+    }
+
+    #[test]
+    fn playlist_metadata_builds_url_with_no_items() {
+        let metadata = assemble_playlist_metadata(
+            Some("PL123"),
+            Some("Mix &amp; Match"),
+            Some("Channel"),
+            Some("https://i.ytimg.com/thumb.jpg"),
+        )
+        .expect("all fields present");
+
+        assert_eq!(metadata.title, "Mix & Match");
+        assert_eq!(metadata.url, "https://youtube.com/playlist?list=PL123");
+        assert!(metadata.items.is_empty());
+    }
+}

@@ -398,3 +398,83 @@ impl YoutubeClient {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::YoutubeClient;
+
+    const VIDEO_ID: &str = "dQw4w9WgXcQ";
+    const PLAYLIST_ID: &str = "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI";
+
+    fn video_id(url: &str) -> Option<String> {
+        YoutubeClient::extract_video_id(&url::Url::parse(url).expect("test URL must parse"))
+    }
+
+    fn playlist_id(url: &str) -> Option<String> {
+        YoutubeClient::extract_playlist_id(&url::Url::parse(url).expect("test URL must parse"))
+    }
+
+    #[test]
+    fn extracts_video_id_from_supported_urls() {
+        let urls = [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=42",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?si=abcdef",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com/v/dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ",
+        ];
+
+        for url in urls {
+            assert_eq!(video_id(url).as_deref(), Some(VIDEO_ID), "url: {url}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_youtube_and_malformed_video_urls() {
+        let urls = [
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=tooshort",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQextra",
+            "https://youtu.be/tooshort",
+            "https://www.youtube.com/channel/dQw4w9WgXcQ",
+            "https://www.youtube.com/",
+        ];
+
+        for url in urls {
+            assert_eq!(video_id(url), None, "url: {url}");
+        }
+    }
+
+    #[test]
+    fn extracts_playlist_id() {
+        let url = format!("https://www.youtube.com/playlist?list={PLAYLIST_ID}");
+        assert_eq!(playlist_id(&url).as_deref(), Some(PLAYLIST_ID));
+        assert_eq!(video_id(&url), None);
+
+        let music = format!("https://music.youtube.com/playlist?list={PLAYLIST_ID}");
+        assert_eq!(playlist_id(&music).as_deref(), Some(PLAYLIST_ID));
+    }
+
+    #[test]
+    fn watch_url_with_playlist_has_both_ids() {
+        // process_url checks for a video first, so these play the single video.
+        let url = format!("https://www.youtube.com/watch?v={VIDEO_ID}&list={PLAYLIST_ID}");
+        assert_eq!(video_id(&url).as_deref(), Some(VIDEO_ID));
+        assert_eq!(playlist_id(&url).as_deref(), Some(PLAYLIST_ID));
+    }
+
+    #[test]
+    fn rejects_playlist_ids_outside_youtube() {
+        assert_eq!(playlist_id("https://example.com/playlist?list=PL123"), None);
+        assert_eq!(playlist_id("https://youtu.be/dQw4w9WgXcQ?list=PL123"), None);
+        assert_eq!(playlist_id("https://www.youtube.com/playlist"), None);
+    }
+}
