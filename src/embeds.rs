@@ -208,6 +208,6 @@ pub fn create_radio_embed(
 pub fn create_radio_playing_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template()
         .title("Radio Auto-Play")
-        .description("Automatically queued based on your listening history.");
+        .description("Picked from YouTube's Mix for what you've been listening to.");
     populate_track_info(embed, track)
 }

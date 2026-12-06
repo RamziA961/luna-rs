@@ -5,11 +5,11 @@ mod queue_element;
 mod youtube;
 
 pub use guild_state::GuildState;
-pub use playback_state::{NextStep, PlaybackState};
+pub use playback_state::{NextStep, PlaybackState, TrackSource};
 pub use queue_element::QueueElement;
 
 pub use youtube::{
-    YoutubeClient, YoutubeMetadata, playlist_metadata::PlaylistMetadata,
+    YoutubeClient, YoutubeMetadata, mix, playlist_metadata::PlaylistMetadata,
     video_metadata::VideoMetadata,
 };
 
