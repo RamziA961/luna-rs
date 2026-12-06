@@ -4,6 +4,8 @@
 //! oEmbed can't say whether a video is live (the stream pipe refuses those), and YouTube refuses
 //! it for videos whose owners disabled embedding, which yt-dlp can still play.
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde::Deserialize;
 use tracing::{instrument, trace};
@@ -11,6 +13,8 @@ use tracing::{instrument, trace};
 use super::{metadata_utils, video_metadata::VideoMetadata};
 
 const ENDPOINT: &str = "https://www.youtube.com/oembed";
+/// How long a lookup may take before the caller falls back to yt-dlp.
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What oEmbed said about a video.
 #[derive(Debug)]
@@ -44,6 +48,7 @@ pub(super) async fn video(client: &reqwest::Client, id: &str) -> Result<Lookup, 
     let response = client
         .get(ENDPOINT)
         .query(&[("format", "json"), ("url", video_url.as_str())])
+        .timeout(TIMEOUT)
         .send()
         .await?;
 

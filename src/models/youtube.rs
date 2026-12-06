@@ -1,4 +1,6 @@
-use std::{fmt::Debug, time::Duration};
+//! Loads YouTube videos, playlists and search results, with no API key: oEmbed for video links,
+//! yt-dlp for everything else.
+
 use tracing::{debug, info, instrument, trace, warn};
 
 mod metadata_utils;
@@ -26,8 +28,6 @@ const PLAYLIST_CAP: usize = 200;
 const SEARCH_RESULTS: usize = 5;
 /// YouTube's results filter for playlists only.
 const PLAYLIST_FILTER: &str = "EgIQAw==";
-/// How long an oEmbed request may take before falling back to yt-dlp.
-const OEMBED_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The first playlist in playlist search results. Mixes (`RD…`) are skipped: they're generated
 /// from a single video, not the playlist the search was for.
@@ -89,202 +89,177 @@ fn not_found_if_refused(err: ytdlp::LookupError) -> YoutubeError {
     }
 }
 
-/// Loads YouTube videos, playlists and search results, with no API key: oEmbed for single videos,
-/// yt-dlp for everything else.
-#[derive(Clone)]
-pub struct YoutubeClient {
-    http: reqwest::Client,
+/// Loads what a pasted link points to: a video, or a playlist and its tracks. `http` is used
+/// for oEmbed lookups of video links.
+#[instrument(skip(http))]
+pub async fn process_url(
+    http: &reqwest::Client,
+    url: &str,
+) -> Result<YoutubeMetadata, YoutubeError> {
+    trace!("Processing URL.");
+    let parsed_url = parse_link(url).ok_or_else(|| {
+        trace!("Could not parse URL.");
+        YoutubeError::Url
+    })?;
+
+    // A watch URL that also names a playlist plays the video.
+    if let Some(id) = extract_video_id(&parsed_url) {
+        trace!(video_id=%id, "URL designated as video.");
+        let metadata = get_video_metadata(http, &id).await?;
+        trace!(metadata=%metadata, "Video metadata retrieved.");
+        return Ok(YoutubeMetadata::Track(metadata));
+    }
+
+    if let Some(id) = extract_playlist_id(&parsed_url) {
+        trace!(playlist_id=%id, "URL designated as playlist.");
+        let metadata = get_playlist_metadata(&id).await?;
+        trace!(metadata=%metadata, "Playlist metadata retrieved.");
+        return Ok(YoutubeMetadata::Playlist(metadata));
+    }
+
+    trace!(url=?parsed_url, "Reporting URL as error.");
+    Err(YoutubeError::Url)
 }
 
-impl Debug for YoutubeClient {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("YoutubeClient").finish_non_exhaustive()
-    }
-}
-
-impl Default for YoutubeClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl YoutubeClient {
-    pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .https_only(true)
-            .timeout(OEMBED_TIMEOUT)
-            .build()
-            .expect("the HTTP client's settings are fixed, so building it can't fail");
-        Self { http }
-    }
-
-    #[instrument]
-    pub async fn process_url(&self, url: &str) -> Result<YoutubeMetadata, YoutubeError> {
-        trace!("Processing URL.");
-        let parsed_url = parse_link(url).ok_or_else(|| {
-            trace!("Could not parse URL.");
-            YoutubeError::Url
-        })?;
-
-        // A watch URL that also names a playlist plays the video.
-        if let Some(id) = Self::extract_video_id(&parsed_url) {
-            trace!(video_id=%id, "URL designated as video.");
-            let metadata = self.get_video_metadata(&id).await?;
-            trace!(metadata=%metadata, "Video metadata retrieved.");
-            return Ok(YoutubeMetadata::Track(metadata));
-        }
-
-        if let Some(id) = Self::extract_playlist_id(&parsed_url) {
-            trace!(playlist_id=%id, "URL designated as playlist.");
-            let metadata = self.get_playlist_metadata(&id).await?;
-            trace!(metadata=%metadata, "Playlist metadata retrieved.");
-            return Ok(YoutubeMetadata::Playlist(metadata));
-        }
-
-        trace!(url=?parsed_url, "Reporting URL as error.");
-        Err(YoutubeError::Url)
-    }
-
-    /// Finds the top playable video for `query` with yt-dlp.
-    #[instrument(skip(self))]
-    pub async fn search_video(&self, query: &str) -> Result<VideoMetadata, YoutubeError> {
-        trace!("Searching for video");
-        let target = format!("ytsearch{SEARCH_RESULTS}:{query}");
-        ytdlp::flat_listing(&target, SEARCH_RESULTS)
-            .await?
-            .into_iter()
-            .find_map(ytdlp::FlatEntry::into_track)
-            .ok_or_else(|| {
-                info!("Failed to find video resource with given search query.");
-                YoutubeError::NotFound
-            })
-    }
-
-    /// Finds the top playlist for `query` with yt-dlp, then loads it like a playlist link.
-    #[instrument(skip(self))]
-    pub async fn search_playlist(&self, query: &str) -> Result<PlaylistMetadata, YoutubeError> {
-        trace!("Searching for playlist");
-        let target = url::Url::parse_with_params(
-            "https://www.youtube.com/results",
-            &[("search_query", query), ("sp", PLAYLIST_FILTER)],
-        )
-        .map_err(|_| YoutubeError::Url)?;
-
-        let entries = ytdlp::flat_listing(target.as_str(), SEARCH_RESULTS).await?;
-        let playlist_id = first_playlist_id(&entries).ok_or_else(|| {
-            info!("Failed to find playlist matching given query");
+/// Finds the top playable video for `query` with yt-dlp.
+#[instrument]
+pub async fn search_video(query: &str) -> Result<VideoMetadata, YoutubeError> {
+    trace!("Searching for video");
+    let target = format!("ytsearch{SEARCH_RESULTS}:{query}");
+    ytdlp::flat_listing(&target, SEARCH_RESULTS)
+        .await?
+        .into_iter()
+        .find_map(ytdlp::FlatEntry::into_track)
+        .ok_or_else(|| {
+            info!("Failed to find video resource with given search query.");
             YoutubeError::NotFound
-        })?;
+        })
+}
 
-        self.get_playlist_metadata(playlist_id).await
+/// Finds the top playlist for `query` with yt-dlp, then loads it like a playlist link.
+#[instrument]
+pub async fn search_playlist(query: &str) -> Result<PlaylistMetadata, YoutubeError> {
+    trace!("Searching for playlist");
+    let target = url::Url::parse_with_params(
+        "https://www.youtube.com/results",
+        &[("search_query", query), ("sp", PLAYLIST_FILTER)],
+    )
+    .map_err(|_| YoutubeError::Url)?;
+
+    let entries = ytdlp::flat_listing(target.as_str(), SEARCH_RESULTS).await?;
+    let playlist_id = first_playlist_id(&entries).ok_or_else(|| {
+        info!("Failed to find playlist matching given query");
+        YoutubeError::NotFound
+    })?;
+
+    get_playlist_metadata(playlist_id).await
+}
+
+/// Looks the video up with oEmbed, or with yt-dlp (about 3 s) when oEmbed can't describe it:
+/// a video whose owner disabled embedding, or an oEmbed failure.
+#[instrument(skip(http))]
+async fn get_video_metadata(
+    http: &reqwest::Client,
+    video_id: &str,
+) -> Result<VideoMetadata, YoutubeError> {
+    trace!("Requested video metadata");
+    match oembed::video(http, video_id).await {
+        Ok(oembed::Lookup::Found(metadata)) => return Ok(metadata),
+        Ok(oembed::Lookup::Missing) => return Err(YoutubeError::NotFound),
+        Ok(oembed::Lookup::Refused(status)) => {
+            debug!(%status, "oEmbed refused the video; looking it up with yt-dlp.");
+        }
+        Err(e) => warn!(err = %e, "oEmbed request failed; looking the video up with yt-dlp."),
     }
 
-    /// Looks the video up with oEmbed, or with yt-dlp (about 3 s) when oEmbed can't describe it:
-    /// a video whose owner disabled embedding, or an oEmbed failure.
-    #[instrument(skip(self))]
-    pub async fn get_video_metadata(&self, video_id: &str) -> Result<VideoMetadata, YoutubeError> {
-        trace!("Requested video metadata");
-        match oembed::video(&self.http, video_id).await {
-            Ok(oembed::Lookup::Found(metadata)) => return Ok(metadata),
-            Ok(oembed::Lookup::Missing) => return Err(YoutubeError::NotFound),
-            Ok(oembed::Lookup::Refused(status)) => {
-                debug!(%status, "oEmbed refused the video; looking it up with yt-dlp.");
-            }
-            Err(e) => warn!(err = %e, "oEmbed request failed; looking the video up with yt-dlp."),
-        }
+    let entry = ytdlp::video(&format!("{SINGLE_URI}{video_id}"))
+        .await
+        .map_err(not_found_if_refused)?;
+    if entry.is_live() {
+        return Err(YoutubeError::Live);
+    }
+    entry.into_track().ok_or(YoutubeError::NotFound)
+}
 
-        let entry = ytdlp::video(&format!("{SINGLE_URI}{video_id}"))
-            .await
-            .map_err(not_found_if_refused)?;
-        if entry.is_live() {
-            return Err(YoutubeError::Live);
-        }
-        entry.into_track().ok_or(YoutubeError::NotFound)
+/// Loads the playlist and its first [`PLAYLIST_CAP`] playable tracks with yt-dlp.
+#[instrument]
+async fn get_playlist_metadata(playlist_id: &str) -> Result<PlaylistMetadata, YoutubeError> {
+    trace!("Requested playlist metadata");
+    let listing = ytdlp::listing(&format!("{PLAYLIST_URI}{playlist_id}"), PLAYLIST_CAP)
+        .await
+        .map_err(not_found_if_refused)?;
+
+    listing
+        .into_playlist()
+        .filter(|playlist| !playlist.items.is_empty())
+        .ok_or_else(|| {
+            info!("Playlist has no playable tracks.");
+            YoutubeError::NotFound
+        })
+}
+
+/// Robustly extracts a YouTube video ID from various URL formats.
+fn extract_video_id(url: &url::Url) -> Option<String> {
+    let domain = url.domain().unwrap_or("");
+
+    if domain == "youtu.be" {
+        return url
+            .path_segments()?
+            .next()
+            .filter(|id| id.len() == 11)
+            .map(String::from);
     }
 
-    /// Loads the playlist and its first [`PLAYLIST_CAP`] playable tracks with yt-dlp.
-    #[instrument(skip(self))]
-    pub async fn get_playlist_metadata(
-        &self,
-        playlist_id: &str,
-    ) -> Result<PlaylistMetadata, YoutubeError> {
-        trace!("Requested playlist metadata");
-        let listing = ytdlp::listing(&format!("{PLAYLIST_URI}{playlist_id}"), PLAYLIST_CAP)
-            .await
-            .map_err(not_found_if_refused)?;
-
-        listing
-            .into_playlist()
-            .filter(|playlist| !playlist.items.is_empty())
-            .ok_or_else(|| {
-                info!("Playlist has no playable tracks.");
-                YoutubeError::NotFound
-            })
+    if domain != "youtube.com" && !domain.ends_with(".youtube.com") {
+        return None;
     }
 
-    /// Robustly extracts a YouTube video ID from various URL formats.
-    fn extract_video_id(url: &url::Url) -> Option<String> {
-        let domain = url.domain().unwrap_or("");
+    if let Some((_, arg)) = url.query_pairs().find(|(q, _)| q == "v")
+        && arg.len() == 11
+    {
+        return Some(arg.into_owned());
+    }
 
-        if domain == "youtu.be" {
-            return url
-                .path_segments()?
-                .next()
-                .filter(|id| id.len() == 11)
-                .map(String::from);
-        }
+    let mut segments = url.path_segments()?;
+    let prefix = segments.next()?;
 
-        if domain != "youtube.com" && !domain.ends_with(".youtube.com") {
-            return None;
-        }
+    if matches!(prefix, "shorts" | "embed" | "v" | "live") {
+        return segments
+            .next()
+            .filter(|id| id.len() == 11)
+            .map(String::from);
+    }
 
-        if let Some((_, arg)) = url.query_pairs().find(|(q, _)| q == "v")
-            && arg.len() == 11
-        {
-            return Some(arg.into_owned());
-        }
+    None
+}
 
-        let mut segments = url.path_segments()?;
-        let prefix = segments.next()?;
+/// Extracts a playlist ID, supports Mixes and Albums.
+fn extract_playlist_id(url: &url::Url) -> Option<String> {
+    let domain = url.domain().unwrap_or("");
 
-        if matches!(prefix, "shorts" | "embed" | "v" | "live") {
-            return segments
-                .next()
-                .filter(|id| id.len() == 11)
-                .map(String::from);
-        }
-
+    // Playlists are almost exclusively on the main domain or subdomains
+    if domain == "youtube.com" || domain.ends_with(".youtube.com") {
+        url.query_pairs()
+            .find(|(q, _)| q == "list")
+            .map(|(_, arg)| arg.into_owned())
+    } else {
         None
-    }
-
-    /// Extracts a playlist ID, supports Mixes and Albums.
-    fn extract_playlist_id(url: &url::Url) -> Option<String> {
-        let domain = url.domain().unwrap_or("");
-
-        // Playlists are almost exclusively on the main domain or subdomains
-        if domain == "youtube.com" || domain.ends_with(".youtube.com") {
-            url.query_pairs()
-                .find(|(q, _)| q == "list")
-                .map(|(_, arg)| arg.into_owned())
-        } else {
-            None
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::YoutubeClient;
+    use super::{extract_playlist_id, extract_video_id};
 
     const VIDEO_ID: &str = "dQw4w9WgXcQ";
     const PLAYLIST_ID: &str = "PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI";
 
     fn video_id(url: &str) -> Option<String> {
-        YoutubeClient::extract_video_id(&url::Url::parse(url).expect("test URL must parse"))
+        extract_video_id(&url::Url::parse(url).expect("test URL must parse"))
     }
 
     fn playlist_id(url: &str) -> Option<String> {
-        YoutubeClient::extract_playlist_id(&url::Url::parse(url).expect("test URL must parse"))
+        extract_playlist_id(&url::Url::parse(url).expect("test URL must parse"))
     }
 
     #[test]
@@ -330,8 +305,7 @@ mod tests {
     fn links_without_a_scheme_get_https() {
         use super::parse_link;
 
-        let id =
-            |link: &str| parse_link(link).and_then(|url| YoutubeClient::extract_video_id(&url));
+        let id = |link: &str| parse_link(link).and_then(|url| extract_video_id(&url));
         assert_eq!(
             id(&format!("youtu.be/{VIDEO_ID}")).as_deref(),
             Some(VIDEO_ID)
