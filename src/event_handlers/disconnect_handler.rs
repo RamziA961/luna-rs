@@ -45,6 +45,14 @@ impl EventHandler for DisconnectHandler {
             }
         } // `guard` is explicitly dropped here automatically
 
+        // Each track's QueueHandler holds this Call, so a track left playing keeps the Call, and
+        // with it the track and its yt-dlp/ffmpeg processes, alive after removal. Dropping the
+        // tracks breaks that cycle. The guild state is already gone, so their end events are
+        // ignored rather than starting the next track.
+        if let Some(call) = self.handler.get(self.guild_id) {
+            call.lock().await.stop();
+        }
+
         // Ensure songbird removes its internal voice call handle regardless of map state
         if let Err(e) = self.handler.remove(self.guild_id).await {
             error!(err = %e, "Failed to remove guild songbird state from manager.");
