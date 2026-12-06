@@ -1,13 +1,18 @@
 use crate::{
     embeds::{self, create_info_embed},
-    event_handlers::queue_handler::QueueHandler,
+    event_handlers::{playable_timer::PlayTrigger, queue_handler::QueueHandler},
     models::{DiscordError, InternalError, QueueElement, RuntimeError},
     server::Context,
 };
 use tracing::{error, instrument, trace};
 
+/// Starts the queue's first track if nothing is playing. `trigger` is the command that queued it,
+/// for the latency metrics.
 #[instrument(skip_all, fields(guild_id = %ctx.guild_id().unwrap_or_default()))]
-pub async fn start_queue_playback(ctx: &Context<'_>) -> Result<(), RuntimeError> {
+pub async fn start_queue_playback(
+    ctx: &Context<'_>,
+    trigger: PlayTrigger,
+) -> Result<(), RuntimeError> {
     trace!("Attempting to start queue playback");
     let guild_id = ctx
         .guild_id()
@@ -45,7 +50,7 @@ pub async fn start_queue_playback(ctx: &Context<'_>) -> Result<(), RuntimeError>
     );
 
     // The command's reply already announces the first track.
-    queue_handler.play(track, generation, None).await;
+    queue_handler.play(track, generation, None, trigger).await;
 
     Ok(())
 }

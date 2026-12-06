@@ -20,6 +20,14 @@ use crate::{
 /// yt-dlp format selection: Opus audio (format 251) when available, otherwise the best audio.
 const YTDLP_FORMAT: &str = "251/bestaudio";
 
+/// YouTube clients for yt-dlp to impersonate, in order of preference.
+///
+/// yt-dlp's defaults include a TV client, which YouTube makes wait out the pre-roll ad before
+/// serving media: yt-dlp sleeps for the ad's length, 5 to 6 seconds, before the first byte. The
+/// visionOS client gets the same Opus audio with no wait. yt-dlp's current defaults (`default`)
+/// stay as the fallback, so they keep tracking YouTube's changes as yt-dlp updates.
+const YTDLP_CLIENTS: &str = "youtube:player_client=visionos,default";
+
 #[derive(thiserror::Error, Debug)]
 pub enum StreamError {
     #[error("Failed to spawn subprocess {0}: {1}")]
@@ -54,6 +62,8 @@ impl YtDlpPipe {
             .args([
                 "--quiet",
                 "--no-progress",
+                "--extractor-args",
+                YTDLP_CLIENTS,
                 "-f",
                 YTDLP_FORMAT,
                 "-o",
@@ -210,9 +220,11 @@ fn log_stderr(process: &'static str, stderr: Option<ChildStderr>) {
 /// Whether a stderr line is the expected result of stopping a track rather than a real failure.
 ///
 /// Skipping or stopping a track kills ffmpeg first, so yt-dlp's next write to the pipe fails with
-/// "Broken pipe" (EPIPE). Logging that as a warning would flag every skip as an error.
+/// "Broken pipe" (EPIPE), and Python reports the same error again as it flushes stdout on exit,
+/// under an "Exception ignored" header. Logging these as warnings would flag every skip as an
+/// error.
 fn is_expected_shutdown_error(line: &str) -> bool {
-    line.contains("Broken pipe")
+    line.contains("Broken pipe") || line.starts_with("Exception ignored while flushing sys.stdout")
 }
 
 /// Kills and waits for a process that won't be handed to a [`ChildContainer`].
@@ -227,9 +239,13 @@ mod tests {
 
     #[test]
     fn broken_pipe_is_expected_on_shutdown() {
-        assert!(is_expected_shutdown_error(
-            "ERROR: unable to write data: [Errno 32] Broken pipe"
-        ));
+        for line in [
+            "ERROR: unable to write data: [Errno 32] Broken pipe",
+            "Exception ignored while flushing sys.stdout:",
+            "BrokenPipeError: [Errno 32] Broken pipe",
+        ] {
+            assert!(is_expected_shutdown_error(line), "line: {line}");
+        }
     }
 
     #[test]
