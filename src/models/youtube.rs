@@ -15,6 +15,7 @@ mod metadata_utils;
 pub mod mix;
 pub mod playlist_metadata;
 pub mod video_metadata;
+mod ytdlp;
 
 use playlist_metadata::PlaylistMetadata;
 use video_metadata::VideoMetadata;
@@ -28,7 +29,12 @@ pub enum YoutubeMetadata {
 const SINGLE_URI: &str = "https://youtube.com/watch?v=";
 const PLAYLIST_URI: &str = "https://youtube.com/playlist?list=";
 
-const PLAYLIST_CAP: u32 = 50;
+/// The most tracks queued from one playlist. Each 50 cost 1 unit of API quota.
+const PLAYLIST_CAP: u32 = 200;
+/// How many search results to read, so a live stream at the top doesn't fail the search.
+const SEARCH_RESULTS: usize = 5;
+/// YouTube's results filter for playlists only.
+const PLAYLIST_FILTER: &str = "EgIQAw==";
 /// The most items the YouTube API returns in one page.
 const MAX_PAGE_SIZE: u32 = 50;
 
@@ -38,6 +44,15 @@ fn next_page_size(collected: usize, n_items: u32) -> Option<u32> {
         .checked_sub(collected)
         .filter(|&r| r > 0)?;
     Some(remaining.min(MAX_PAGE_SIZE as usize) as u32)
+}
+
+/// The first playlist in playlist search results. Mixes (`RD…`) are skipped: the API can't load
+/// them.
+fn first_playlist_id(entries: &[ytdlp::FlatEntry]) -> Option<&str> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.id.as_deref())
+        .find(|id| !id.starts_with("RD"))
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -56,6 +71,9 @@ pub enum YoutubeError {
 
     #[error("Unsupported Error: {0}")]
     Unsupported(String),
+
+    #[error("{0}")]
+    Lookup(#[from] ytdlp::LookupError),
 }
 
 #[derive(Clone)]
@@ -120,72 +138,40 @@ impl YoutubeClient {
         Err(YoutubeError::Url)
     }
 
+    /// Finds the top playable video for `query`. Searches with yt-dlp, which uses no API quota;
+    /// `search.list` costs 100 units.
     #[instrument(skip(self))]
     pub async fn search_video(&self, query: &str) -> Result<VideoMetadata, YoutubeError> {
         trace!("Searching for video");
-        let (_, list) = self
-            .client
-            .search()
-            .list(&vec!["snippet".to_string()])
-            .q(query)
-            .param("key", &self.api_key)
-            .add_type("video")
-            .max_results(1)
-            .doit()
-            .await
-            .map_err(|e| {
-                error!(err=%e, "Failed searching for video resource.");
-                YoutubeError::Api(e)
-            })?;
-
-        let top_result = list
-            .items
-            .as_ref()
-            .and_then(|items| items.first())
+        let target = format!("ytsearch{SEARCH_RESULTS}:{query}");
+        ytdlp::flat_listing(&target, SEARCH_RESULTS)
+            .await?
+            .into_iter()
+            .find_map(ytdlp::FlatEntry::into_track)
             .ok_or_else(|| {
                 info!("Failed to find video resource with given search query.");
                 YoutubeError::NotFound
-            })?;
-
-        VideoMetadata::try_from(top_result)
+            })
     }
 
+    /// Finds the top playlist for `query` with yt-dlp, then loads it through the API (1 unit, plus
+    /// 1 per 50 tracks) like a playlist URL.
     #[instrument(skip(self))]
-    pub async fn search_playlist(
-        &self,
-        query: &str,
-        n_items: u32,
-    ) -> Result<PlaylistMetadata, YoutubeError> {
+    pub async fn search_playlist(&self, query: &str) -> Result<PlaylistMetadata, YoutubeError> {
         trace!("Searching for playlist");
-        let (_, list) = self
-            .client
-            .search()
-            .list(&vec!["snippet".to_string()])
-            .q(query)
-            .param("key", &self.api_key)
-            .add_type("playlist")
-            .max_results(1)
-            .doit()
-            .await
-            .map_err(|e| {
-                error!(err=%e, "Failed searching for playlist resource.");
-                YoutubeError::Api(e)
-            })?;
+        let target = url::Url::parse_with_params(
+            "https://www.youtube.com/results",
+            &[("search_query", query), ("sp", PLAYLIST_FILTER)],
+        )
+        .map_err(|_| YoutubeError::Url)?;
 
-        let top_result = list
-            .items
-            .as_ref()
-            .and_then(|items| items.first())
-            .ok_or_else(|| {
-                info!("Failed to find playlist matching given query");
-                YoutubeError::NotFound
-            })?;
+        let entries = ytdlp::flat_listing(target.as_str(), SEARCH_RESULTS).await?;
+        let playlist_id = first_playlist_id(&entries).ok_or_else(|| {
+            info!("Failed to find playlist matching given query");
+            YoutubeError::NotFound
+        })?;
 
-        let mut metadata = PlaylistMetadata::try_from(top_result)?;
-        let items = self.fetch_playlist_items(&metadata.id, n_items).await?;
-        metadata.items.extend(items);
-
-        Ok(metadata)
+        self.get_playlist_metadata(playlist_id).await
     }
 
     #[instrument(skip(self))]
@@ -454,5 +440,38 @@ mod tests {
         assert_eq!(next_page_size(0, 120), Some(50));
         assert_eq!(next_page_size(100, 120), Some(20));
         assert_eq!(next_page_size(0, 0), None);
+    }
+
+    #[test]
+    fn playlist_search_takes_the_first_loadable_playlist() {
+        use super::{first_playlist_id, ytdlp::parse_listing};
+
+        let json = br#"{"entries": [
+            null,
+            {"_type": "url", "id": "RDmix0000000", "title": "Mix"},
+            {"_type": "url", "id": "PLfirst", "title": "First"},
+            {"_type": "url", "id": "PLsecond", "title": "Second"}
+        ]}"#;
+        let entries = parse_listing(json).expect("valid JSON");
+        assert_eq!(first_playlist_id(&entries), Some("PLfirst"));
+
+        let empty = parse_listing(br#"{"entries": []}"#).expect("valid JSON");
+        assert_eq!(first_playlist_id(&empty), None);
+    }
+
+    #[test]
+    fn video_search_skips_results_that_cannot_play() {
+        use super::ytdlp::{FlatEntry, parse_listing};
+
+        let json = br#"{"entries": [
+            {"id": "live0000000", "title": "Live now", "channel": "C", "live_status": "is_live"},
+            {"id": "private0000", "title": "[Private video]"},
+            {"id": "playable000", "title": "Playable", "channel": "C"}
+        ]}"#;
+        let top = parse_listing(json)
+            .expect("valid JSON")
+            .into_iter()
+            .find_map(FlatEntry::into_track);
+        assert_eq!(top.map(|t| t.id), Some("playable000".to_string()));
     }
 }
