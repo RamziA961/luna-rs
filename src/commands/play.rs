@@ -2,7 +2,7 @@ use crate::{
     actions::{channel_actions, playback_actions},
     checks::{author_in_shared_voice_channel, author_in_voice_channel},
     event_handlers::playable_timer::{PlayCommand, PlayTrigger},
-    models::{DiscordError, QueueElement, RuntimeError},
+    models::{DiscordError, QueueElement, RuntimeError, youtube},
     server::Context,
 };
 use tracing::{instrument, trace};
@@ -35,7 +35,7 @@ pub async fn url(
     ctx.defer().await.map_err(DiscordError::Gateway)?;
     channel_actions::join_channel(ctx).await?;
 
-    let metadata = ctx.data().youtube_client.process_url(&path).await;
+    let metadata = youtube::process_url(&ctx.data().http, &path).await;
 
     let queue_element = metadata.map(QueueElement::from)?;
 
@@ -67,20 +67,13 @@ pub async fn search(
     channel_actions::join_channel(ctx).await?;
 
     let queue_element = match resource_type {
-        Some(ResourceType::Track) | None => ctx
-            .data()
-            .youtube_client
-            .search_video(&query)
-            .await
-            .map(QueueElement::Track),
-        Some(ResourceType::Playlist) => ctx
-            .data()
-            .youtube_client
-            .search_playlist(&query)
+        Some(ResourceType::Track) | None => {
+            youtube::search_video(&query).await.map(QueueElement::Track)
+        }
+        Some(ResourceType::Playlist) => youtube::search_playlist(&query)
             .await
             .map(QueueElement::Playlist),
-    }
-    .map_err(RuntimeError::Youtube)?;
+    }?;
 
     trace!(queue_element=%queue_element, "Adding queue element to queue.");
     playback_actions::add_element_to_queue(&ctx, queue_element).await?;

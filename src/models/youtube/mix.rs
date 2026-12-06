@@ -34,7 +34,7 @@ fn mix_tracks(entries: Vec<FlatEntry>, seed_id: &str) -> Vec<VideoMetadata> {
 
 #[cfg(test)]
 fn parse_mix(json: &[u8], seed_id: &str) -> Result<Vec<VideoMetadata>, serde_json::Error> {
-    ytdlp::parse_listing(json).map(|entries| mix_tracks(entries, seed_id))
+    ytdlp::parse_listing(json).map(|listing| mix_tracks(listing.entries, seed_id))
 }
 
 #[cfg(test)]
@@ -66,7 +66,7 @@ mod tests {
         let json = playlist(&[
             entry(SEED, "Seed"),
             entry("bbbbbbbbbbb", "Second"),
-            entry("ccccccccccc", "Third &amp; last"),
+            entry("ccccccccccc", "Third & last"),
         ]);
 
         let tracks = parse_mix(&json, SEED).expect("valid JSON");
@@ -81,7 +81,7 @@ mod tests {
             second.thumbnail_url, "https://i.ytimg.com/vi/bbbbbbbbbbb/large.jpg",
             "the widest thumbnail is used"
         );
-        assert_eq!(tracks[1].title, "Third & last", "HTML entities are decoded");
+        assert_eq!(tracks[1].title, "Third & last");
     }
 
     #[test]

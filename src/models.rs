@@ -2,15 +2,14 @@ mod guild_state;
 mod playback_state;
 mod queue_element;
 
-mod youtube;
+pub mod youtube;
 
 pub use guild_state::GuildState;
 pub use playback_state::{NextStep, PlaybackState, TrackSource};
 pub use queue_element::QueueElement;
 
 pub use youtube::{
-    YoutubeClient, YoutubeMetadata, mix, playlist_metadata::PlaylistMetadata,
-    video_metadata::VideoMetadata,
+    YoutubeMetadata, playlist_metadata::PlaylistMetadata, video_metadata::VideoMetadata,
 };
 
 use crate::models::youtube::YoutubeError;
@@ -34,10 +33,21 @@ pub enum RuntimeError {
     Discord(#[from] DiscordError),
 
     #[error("Youtube error occurred. {0}")]
-    Youtube(#[from] YoutubeError),
+    Youtube(YoutubeError),
 
     #[error("{0}")]
     User(String),
+}
+
+impl From<YoutubeError> for RuntimeError {
+    /// Errors the user caused (a bad link, a private video) are shown to them as they are;
+    /// lookup failures stay bot errors.
+    fn from(err: YoutubeError) -> Self {
+        match err.user_message() {
+            Some(message) => Self::User(message.to_string()),
+            None => Self::Youtube(err),
+        }
+    }
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -62,4 +72,7 @@ pub enum InternalError {
 
     #[error("Missing dependency: {0}")]
     DependencyMissing(String),
+
+    #[error("Failed to build the HTTP client: {0}")]
+    HttpClient(#[source] reqwest::Error),
 }

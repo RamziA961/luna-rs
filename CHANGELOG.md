@@ -4,6 +4,28 @@ All notable changes to luna-rs. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Removed
+
+- **The YouTube API and its key.** Video links are looked up with YouTube's
+  oEmbed endpoint, which needs no key, and playlists with yt-dlp, which
+  searches and radio already used. `YOUTUBE_API_KEY` is no longer read; secrets
+  files that still have it keep working.
+
+### Changed
+
+- Loading a playlist takes one yt-dlp request instead of up to five API calls,
+  and there's no daily quota left to run out of.
+- A bad link, or a private, deleted or missing video or playlist, now gets a
+  message saying so, instead of "An unexpected internal error occurred".
+- Live streams are refused by the stream itself, since oEmbed can't tell them
+  apart: the track ends at once rather than never starting.
+- A track that can't be played is reported in the channel where "Now Playing"
+  appeared, naming the track and the likely cause. It used to go to the voice
+  channel's chat, where it was easy to miss.
+- Links pasted without `https://` (`youtu.be/…`) are accepted.
+
 ## [0.3.0] - 2026-12-06
 
 A review and refactor of the whole bot: music starts about 5 seconds sooner,
@@ -89,4 +111,5 @@ fixed. Every change was tested live before it merged.
 - Upload the new `assets/profile.png` and `assets/profile-dev.png` to the bots
   in the Discord Developer Portal. (#16)
 
+[Unreleased]: https://github.com/RamziA961/luna-rs/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/RamziA961/luna-rs/compare/b0d52af...v0.3.0

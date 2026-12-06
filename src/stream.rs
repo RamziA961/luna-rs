@@ -20,6 +20,10 @@ use crate::{
 /// yt-dlp format selection: Opus audio (format 251) when available, otherwise the best audio.
 const YTDLP_FORMAT: &str = "251/bestaudio";
 
+/// Refuses live streams, which never produce a finished stream for the pipe. Links are looked up
+/// with oEmbed, which can't tell a live stream apart, so the pipe checks.
+const YTDLP_MATCH_FILTER: &str = "!is_live";
+
 /// YouTube clients for yt-dlp to impersonate, in order of preference.
 ///
 /// yt-dlp's defaults include a TV client, which YouTube makes wait out the pre-roll ad before
@@ -64,10 +68,13 @@ impl YtDlpPipe {
                 "--no-progress",
                 "--extractor-args",
                 YTDLP_CLIENTS,
+                "--match-filter",
+                YTDLP_MATCH_FILTER,
                 "-f",
                 YTDLP_FORMAT,
                 "-o",
-                "-", // Stream to stdout
+                "-",  // Stream to stdout
+                "--", // Ends option parsing, so the URL can never be read as a flag.
                 &self.url,
             ])
             .stdout(Stdio::piped())

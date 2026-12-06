@@ -2,8 +2,7 @@ use std::time::Duration;
 
 use crate::{
     event_handlers::{
-        disconnect_handler::DisconnectHandler, error_handler::ErrorHandler,
-        inactivity_handler::InactivityHandler,
+        disconnect_handler::DisconnectHandler, inactivity_handler::InactivityHandler,
     },
     models::{DiscordError, InternalError, RuntimeError},
     server::Context,
@@ -64,12 +63,6 @@ pub async fn join_channel(ctx: Context<'_>) -> Result<(), RuntimeError> {
                 manager.clone(),
                 ctx.serenity_context().cache.clone(),
             ),
-        );
-
-        // Intercept media streaming decoding/io errors
-        call.add_global_event(
-            Event::Track(songbird::TrackEvent::Error),
-            ErrorHandler::new(ctx.serenity_context().clone(), channel_id),
         );
 
         // Sends the join request. The connection is awaited below, after the lock is released,

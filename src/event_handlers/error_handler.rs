@@ -1,52 +1,79 @@
 use async_trait::async_trait;
-use poise::serenity_prelude;
-use songbird::{Event, EventContext, EventHandler};
+use poise::serenity_prelude::{self, ChannelId, CreateMessage};
+use songbird::{Event, EventContext, EventHandler, tracks::PlayMode};
 use tracing::{error, instrument};
 
+/// Tells the channel a track couldn't be played, when songbird fires
+/// [`TrackEvent::Error`] for it. Attached to each track as it starts, so the message goes to the
+/// same channel as its "Now Playing" announcement. The failed track also ends, which moves the
+/// queue on.
+///
+/// [`TrackEvent::Error`]: songbird::TrackEvent::Error
 pub struct ErrorHandler {
     serenity_ctx: serenity_prelude::Context,
-    channel_id: serenity_prelude::ChannelId,
+    channel_id: ChannelId,
+    title: String,
 }
 
 impl ErrorHandler {
     pub fn new(
         serenity_ctx: serenity_prelude::Context,
-        channel_id: serenity_prelude::ChannelId,
+        channel_id: ChannelId,
+        title: &str,
     ) -> Self {
         Self {
-            channel_id,
             serenity_ctx,
+            channel_id,
+            title: title.to_string(),
         }
     }
 }
 
+/// What to tell users about a track that failed. A live stream is the usual cause for a link,
+/// since the stream pipe refuses them and nothing can tell them apart beforehand.
+fn failure_message(title: &str) -> String {
+    format!(
+        "Couldn't play **{title}**. Live streams can't be played yet, and some videos can't be \
+         streamed."
+    )
+}
+
 #[async_trait]
 impl EventHandler for ErrorHandler {
-    #[instrument(skip_all)]
+    #[instrument(skip_all, fields(title = %self.title))]
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
-        if let EventContext::Track(track_events) = ctx {
-            for (state, handle) in *track_events {
-                if let songbird::tracks::PlayMode::Errored(err) = &state.playing {
-                    error!(err = %err, "Track playback error detected.");
-                    let embed = crate::embeds::create_error_embed(
-                        "An error occurred while playing the next track",
-                    );
-
-                    let _ = self
-                        .channel_id
-                        .send_message(
-                            &self.serenity_ctx,
-                            poise::serenity_prelude::CreateMessage::default().embed(embed),
-                        )
-                        .await;
-
-                    let _ = handle.stop();
-                }
-            }
-        } else {
+        let EventContext::Track(track_events) = ctx else {
             error!("Generic or driver error event fired.");
+            return None;
+        };
+
+        for (state, handle) in *track_events {
+            if let PlayMode::Errored(err) = &state.playing {
+                error!(err = %err, "Track playback error detected.");
+                let embed = crate::embeds::create_error_embed(&failure_message(&self.title));
+                if let Err(e) = self
+                    .channel_id
+                    .send_message(&self.serenity_ctx, CreateMessage::default().embed(embed))
+                    .await
+                {
+                    error!(err = %e, "Failed to send the playback error message.");
+                }
+                let _ = handle.stop();
+            }
         }
 
-        None
+        Some(Event::Cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failure_message;
+
+    #[test]
+    fn failure_message_names_the_track() {
+        let message = failure_message("lofi hip hop radio");
+        assert!(message.starts_with("Couldn't play **lofi hip hop radio**."));
+        assert!(message.contains("Live streams"));
     }
 }

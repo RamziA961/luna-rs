@@ -4,7 +4,7 @@ use crate::{
     commands,
     configuration::ConfigurationVariables,
     luna_metric_counter,
-    models::{self, DiscordError, RuntimeError},
+    models::{self, DiscordError, InternalError, RuntimeError},
 };
 use poise::{
     FrameworkError,
@@ -17,7 +17,9 @@ pub type Context<'a> = poise::Context<'a, ServerState, RuntimeError>;
 
 #[derive(Debug, Clone)]
 pub struct ServerState {
-    pub youtube_client: models::YoutubeClient,
+    /// For HTTP lookups outside Discord, such as YouTube's oEmbed. Shared, so connections are
+    /// reused.
+    pub http: reqwest::Client,
     pub guild_map: Arc<RwLock<HashMap<String, models::GuildState>>>,
 }
 
@@ -140,7 +142,10 @@ impl Server {
         Self::register_commands(ctx, &fw.options().commands, &vars).await?;
 
         // Initialize State
-        let youtube_client = models::YoutubeClient::new(vars.youtube_api_key());
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .build()
+            .map_err(InternalError::HttpClient)?;
         let guild_map = Arc::new(RwLock::new(HashMap::new()));
 
         {
@@ -148,10 +153,7 @@ impl Server {
             data.insert::<GuildMapKey>(guild_map.clone());
         }
 
-        Ok(ServerState {
-            youtube_client,
-            guild_map,
-        })
+        Ok(ServerState { http, guild_map })
     }
 
     /// Defines the required Discord Gateway intents.
