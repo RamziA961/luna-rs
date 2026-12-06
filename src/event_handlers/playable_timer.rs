@@ -6,12 +6,21 @@ use tracing::debug;
 
 use crate::luna_metric_histogram_record;
 
-/// What started a track, for the latency metrics' labels.
-#[derive(Debug, Clone, Copy)]
+/// The `/play` subcommand that started a track. Its name is the metric label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum PlayCommand {
+    Url,
+    Search,
+}
+
+/// What started a track. Its name (`command`, `queue` or `radio`) is the metric label.
+#[derive(Debug, Clone, Copy, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum PlayTrigger {
-    /// A `/play` subcommand (`url` or `search`) started it, at `invoked_at`.
+    /// A `/play` subcommand started it, at `invoked_at`.
     Command {
-        name: &'static str,
+        command: PlayCommand,
         invoked_at: Instant,
     },
     /// The previous track ended or was skipped, and this one was next in the queue.
@@ -21,11 +30,11 @@ pub enum PlayTrigger {
 }
 
 impl PlayTrigger {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Command { .. } => "command",
-            Self::Queue => "queue",
-            Self::Radio => "radio",
+    /// A trigger for `command`, invoked now.
+    pub fn command(command: PlayCommand) -> Self {
+        Self::Command {
+            command,
+            invoked_at: Instant::now(),
         }
     }
 }
@@ -55,20 +64,39 @@ impl PlayableTimer {
 impl EventHandler for PlayableTimer {
     async fn act(&self, _: &EventContext<'_>) -> Option<Event> {
         let track_start = self.requested_at.elapsed().as_secs_f64();
-        let trigger = self.trigger.label();
+        let trigger: &'static str = self.trigger.into();
         luna_metric_histogram_record!(TrackStartDuration, track_start, "playback", trigger);
 
-        if let PlayTrigger::Command { name, invoked_at } = self.trigger {
+        if let PlayTrigger::Command {
+            command,
+            invoked_at,
+        } = self.trigger
+        {
+            let command: &'static str = command.into();
             let play_to_audio = invoked_at.elapsed().as_secs_f64();
-            luna_metric_histogram_record!(PlayToAudioDuration, play_to_audio, "playback", name);
-            debug!(
-                command = name,
-                play_to_audio, track_start, "Track playable."
-            );
+            luna_metric_histogram_record!(PlayToAudioDuration, play_to_audio, "playback", command);
+            debug!(command, play_to_audio, track_start, "Track playable.");
         } else {
             debug!(trigger, track_start, "Track playable.");
         }
 
         Some(Event::Cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlayCommand, PlayTrigger};
+
+    #[test]
+    fn labels_are_the_variant_names() {
+        let label = |trigger: PlayTrigger| -> &'static str { trigger.into() };
+        assert_eq!(label(PlayTrigger::command(PlayCommand::Url)), "command");
+        assert_eq!(label(PlayTrigger::Queue), "queue");
+        assert_eq!(label(PlayTrigger::Radio), "radio");
+
+        let command = |command: PlayCommand| -> &'static str { command.into() };
+        assert_eq!(command(PlayCommand::Url), "url");
+        assert_eq!(command(PlayCommand::Search), "search");
     }
 }

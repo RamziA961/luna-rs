@@ -1,11 +1,10 @@
 use crate::{
     actions::{channel_actions, playback_actions},
     checks::{author_in_shared_voice_channel, author_in_voice_channel},
-    event_handlers::playable_timer::PlayTrigger,
+    event_handlers::playable_timer::{PlayCommand, PlayTrigger},
     models::{DiscordError, QueueElement, RuntimeError},
     server::Context,
 };
-use std::time::Instant;
 use tracing::{instrument, trace};
 
 #[derive(Debug, Default, poise::ChoiceParameter)]
@@ -31,10 +30,7 @@ pub async fn url(
     ctx: Context<'_>,
     #[description = "URL of the desired resource."] path: String,
 ) -> Result<(), RuntimeError> {
-    let trigger = PlayTrigger::Command {
-        name: "url",
-        invoked_at: Instant::now(),
-    };
+    let trigger = PlayTrigger::command(PlayCommand::Url);
     // Joining voice can take seconds; defer first so Discord's 3 s response window isn't missed.
     ctx.defer().await.map_err(DiscordError::Gateway)?;
     channel_actions::join_channel(ctx).await?;
@@ -65,10 +61,7 @@ pub async fn search(
 
     #[description = "Search query to the requested track or playlist."] query: String,
 ) -> Result<(), RuntimeError> {
-    let trigger = PlayTrigger::Command {
-        name: "search",
-        invoked_at: Instant::now(),
-    };
+    let trigger = PlayTrigger::command(PlayCommand::Search);
     // Joining voice can take seconds; defer first so Discord's 3 s response window isn't missed.
     ctx.defer().await.map_err(DiscordError::Gateway)?;
     channel_actions::join_channel(ctx).await?;
