@@ -27,6 +27,7 @@ It does what it says on the tin—nothing more, nothing less.
   - [Development Workflow](#development-workflow)
 - [Production Build](#production-build)
   - [Running the Production Bot](#running-the-production-bot)
+  - [Deploying to a Raspberry Pi](#deploying-to-a-raspberry-pi)
 - [Observability](#observability)
   - [Spinning Up the Metrics Stack](#spinning-up-the-metrics-stack)
     - [Development with Telemetry](#development-with-telemetry)
@@ -132,6 +133,26 @@ To run the production pair in the background (detached mode):
 ```bash
 docker compose -f compose.prod.yaml up -d
 ```
+
+### Deploying to a Raspberry Pi
+
+`scripts/deploy.sh` (or `mise run deploy`) deploys the production bot, with
+metrics, to a Raspberry Pi or other arm64 host running Docker:
+
+1. Cross-compiles a static arm64 binary locally with `cargo zigbuild`, much
+   faster than compiling on the Pi. The tools come from `mise install`.
+2. Copies the binary, the `Dockerfile`, the compose files and `o11y/` to the
+   Pi over SSH.
+3. Builds the `prebuilt` image target there, which only adds the binary to the
+   runtime tools, keeping the old image as `luna-rs:previous`.
+4. Restarts the stack with `compose.prod.yaml` and `compose.o11y.yaml`, and
+   checks the bot stays up.
+
+The Pi keeps its own `Secrets.toml` in the deploy directory; the script never
+copies secrets. Say where to deploy in a `.env` file (gitignored; copy
+`.env.example`): `DEPLOY_HOST` is the Pi's SSH destination, and `DEPLOY_DIR`
+the directory in its home (default `luna-rs`).
+`mise run deploy:rollback` switches back to the previous image.
 
 ## Observability
 
