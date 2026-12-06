@@ -3,9 +3,9 @@ ARG BUILD_PROFILE="release"
 ARG FEATURES=""
 
 # Stage 1: Build the binary
-# The newest Alpine for Rust 1.95. The binary is static, so this needn't match
+# The newest Alpine for Rust 1.100. The binary is static, so this needn't match
 # the runtime's Alpine.
-FROM rust:1.95-alpine3.23 AS builder
+FROM rust:1.100-alpine3.24 AS builder
 ARG BUILD_PROFILE
 ARG FEATURES
 ARG TARGETARCH
