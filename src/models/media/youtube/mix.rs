@@ -4,8 +4,11 @@
 use tracing::{instrument, trace};
 
 use super::{
-    video_metadata::VideoMetadata,
-    ytdlp::{self, FlatEntry, LookupError},
+    super::{
+        track_metadata::TrackMetadata,
+        ytdlp::{self, FlatEntry, LookupError},
+    },
+    track,
 };
 
 /// How many related tracks to read from a Mix, after the seed itself.
@@ -14,7 +17,7 @@ const MIX_SIZE: usize = 25;
 /// Reads up to [`MIX_SIZE`] tracks from the YouTube Mix for `seed_id`, in Mix order, without the
 /// seed itself.
 #[instrument]
-pub async fn fetch_mix(seed_id: &str) -> Result<Vec<VideoMetadata>, LookupError> {
+pub async fn fetch_mix(seed_id: &str) -> Result<Vec<TrackMetadata>, LookupError> {
     let url = format!("https://www.youtube.com/watch?v={seed_id}&list=RD{seed_id}");
     // The first entry of a Mix is the seed, so read one extra.
     let entries = ytdlp::flat_listing(&url, MIX_SIZE + 1).await?;
@@ -24,16 +27,16 @@ pub async fn fetch_mix(seed_id: &str) -> Result<Vec<VideoMetadata>, LookupError>
 }
 
 /// The playable tracks of a Mix, in order, without the seed.
-fn mix_tracks(entries: Vec<FlatEntry>, seed_id: &str) -> Vec<VideoMetadata> {
+fn mix_tracks(entries: Vec<FlatEntry>, seed_id: &str) -> Vec<TrackMetadata> {
     entries
         .into_iter()
         .filter(|entry| entry.id.as_deref() != Some(seed_id))
-        .filter_map(FlatEntry::into_track)
+        .filter_map(track)
         .collect()
 }
 
 #[cfg(test)]
-fn parse_mix(json: &[u8], seed_id: &str) -> Result<Vec<VideoMetadata>, serde_json::Error> {
+fn parse_mix(json: &[u8], seed_id: &str) -> Result<Vec<TrackMetadata>, serde_json::Error> {
     ytdlp::parse_listing(json).map(|listing| mix_tracks(listing.entries, seed_id))
 }
 

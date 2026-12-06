@@ -2,17 +2,15 @@ mod guild_state;
 mod playback_state;
 mod queue_element;
 
-pub mod youtube;
+pub mod media;
 
 pub use guild_state::GuildState;
 pub use playback_state::{NextStep, PlaybackState, TrackSource};
 pub use queue_element::QueueElement;
 
-pub use youtube::{
-    YoutubeMetadata, playlist_metadata::PlaylistMetadata, video_metadata::VideoMetadata,
-};
+pub use media::{Platform, playlist_metadata::PlaylistMetadata, track_metadata::TrackMetadata};
 
-use crate::models::youtube::YoutubeError;
+use crate::models::media::MediaError;
 
 #[derive(thiserror::Error, Debug)]
 pub enum LunaError {
@@ -32,20 +30,20 @@ pub enum RuntimeError {
     #[error("Discord error occurred. {0}")]
     Discord(#[from] DiscordError),
 
-    #[error("Youtube error occurred. {0}")]
-    Youtube(YoutubeError),
+    #[error("Media lookup error occurred. {0}")]
+    Media(MediaError),
 
     #[error("{0}")]
     User(String),
 }
 
-impl From<YoutubeError> for RuntimeError {
+impl From<MediaError> for RuntimeError {
     /// Errors the user caused (a bad link, a private video) are shown to them as they are;
     /// lookup failures stay bot errors.
-    fn from(err: YoutubeError) -> Self {
+    fn from(err: MediaError) -> Self {
         match err.user_message() {
             Some(message) => Self::User(message.to_string()),
-            None => Self::Youtube(err),
+            None => Self::Media(err),
         }
     }
 }

@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use tracing::{instrument, trace};
 
-use super::{metadata_utils, video_metadata::VideoMetadata};
+use super::{super::track_metadata::TrackMetadata, metadata_utils};
 
 const ENDPOINT: &str = "https://www.youtube.com/oembed";
 /// How long a lookup may take before the caller falls back to yt-dlp.
@@ -19,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// What oEmbed said about a video.
 #[derive(Debug)]
 pub(super) enum Lookup {
-    Found(VideoMetadata),
+    Found(TrackMetadata),
     /// The video doesn't exist, or was deleted.
     Missing,
     /// YouTube refused to describe it (private, or embedding disabled), with this status.

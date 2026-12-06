@@ -25,6 +25,10 @@ All notable changes to luna-rs. The format follows
   appeared, naming the track and the likely cause. It used to go to the voice
   channel's chat, where it was easy to miss.
 - Links pasted without `https://` (`youtu.be/…`) are accepted.
+- A playlist with unplayable videos (private or deleted) says how many were
+  skipped, and one with none playable says so.
+- Track embeds name the platform in their footer, and the latency metrics have
+  a `platform` label, ready for platforms beyond YouTube.
 
 ## [0.3.0] - 2026-12-06
 

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use songbird::{Event, EventContext, EventHandler};
 use tracing::debug;
 
-use crate::luna_metric_histogram_record;
+use crate::{luna_metric_histogram_record, models::Platform};
 
 /// The `/play` subcommand that started a track. Its name is the metric label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
@@ -47,14 +47,16 @@ impl PlayTrigger {
 #[derive(Debug)]
 pub struct PlayableTimer {
     trigger: PlayTrigger,
+    platform: Platform,
     requested_at: Instant,
 }
 
 impl PlayableTimer {
-    /// Starts timing a track the bot is starting now.
-    pub fn start(trigger: PlayTrigger) -> Self {
+    /// Starts timing a track from `platform` that the bot is starting now.
+    pub fn start(trigger: PlayTrigger, platform: Platform) -> Self {
         Self {
             trigger,
+            platform,
             requested_at: Instant::now(),
         }
     }
@@ -65,7 +67,14 @@ impl EventHandler for PlayableTimer {
     async fn act(&self, _: &EventContext<'_>) -> Option<Event> {
         let track_start = self.requested_at.elapsed().as_secs_f64();
         let trigger: &'static str = self.trigger.into();
-        luna_metric_histogram_record!(TrackStartDuration, track_start, "playback", trigger);
+        let platform: &'static str = self.platform.into();
+        luna_metric_histogram_record!(
+            TrackStartDuration,
+            track_start,
+            "playback",
+            trigger,
+            "platform" => platform
+        );
 
         if let PlayTrigger::Command {
             command,
@@ -74,10 +83,19 @@ impl EventHandler for PlayableTimer {
         {
             let command: &'static str = command.into();
             let play_to_audio = invoked_at.elapsed().as_secs_f64();
-            luna_metric_histogram_record!(PlayToAudioDuration, play_to_audio, "playback", command);
-            debug!(command, play_to_audio, track_start, "Track playable.");
+            luna_metric_histogram_record!(
+                PlayToAudioDuration,
+                play_to_audio,
+                "playback",
+                command,
+                "platform" => platform
+            );
+            debug!(
+                command,
+                platform, play_to_audio, track_start, "Track playable."
+            );
         } else {
-            debug!(trigger, track_start, "Track playable.");
+            debug!(trigger, platform, track_start, "Track playable.");
         }
 
         Some(Event::Cancel)

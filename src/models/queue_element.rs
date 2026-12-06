@@ -1,10 +1,10 @@
 use std::fmt::Display;
 
-use super::{PlaylistMetadata, VideoMetadata, YoutubeMetadata};
+use super::{PlaylistMetadata, TrackMetadata};
 
 #[derive(Debug, Clone)]
 pub enum QueueElement {
-    Track(VideoMetadata),
+    Track(TrackMetadata),
     Playlist(PlaylistMetadata),
 }
 
@@ -30,15 +30,6 @@ impl Display for QueueElement {
                     p.url
                 )
             }
-        }
-    }
-}
-
-impl From<YoutubeMetadata> for QueueElement {
-    fn from(value: YoutubeMetadata) -> Self {
-        match value {
-            YoutubeMetadata::Track(t) => Self::Track(t),
-            YoutubeMetadata::Playlist(p) => Self::Playlist(p),
         }
     }
 }

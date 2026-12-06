@@ -1,6 +1,6 @@
-use poise::serenity_prelude::{self, Color, Timestamp};
+use poise::serenity_prelude::{self, Color, CreateEmbedFooter, Timestamp};
 
-use crate::models::{PlaylistMetadata, QueueElement, VideoMetadata};
+use crate::models::{Platform, PlaylistMetadata, QueueElement, TrackMetadata};
 
 /// Base template with color and timestamp
 fn create_embed_template() -> serenity_prelude::CreateEmbed {
@@ -9,15 +9,30 @@ fn create_embed_template() -> serenity_prelude::CreateEmbed {
         .timestamp(Timestamp::now())
 }
 
+/// Adds the artwork, when there is any (Discord refuses an empty thumbnail URL), and names the
+/// platform in the footer.
+fn with_artwork(
+    embed: serenity_prelude::CreateEmbed,
+    thumbnail_url: &str,
+    platform: Platform,
+) -> serenity_prelude::CreateEmbed {
+    let embed = embed.footer(CreateEmbedFooter::new(platform.name()));
+    if thumbnail_url.is_empty() {
+        embed
+    } else {
+        embed.thumbnail(thumbnail_url)
+    }
+}
+
 /// Helper to consistently format track data across all embeds
 fn populate_track_info(
     embed: serenity_prelude::CreateEmbed,
-    track: &VideoMetadata,
+    track: &TrackMetadata,
 ) -> serenity_prelude::CreateEmbed {
-    embed
+    let embed = embed
         .field("Track", format!("[{}]({})", track.title, track.url), false)
-        .field("Channel", &track.channel, true)
-        .thumbnail(track.thumbnail_url.to_string())
+        .field(track.platform.uploader_label(), &track.channel, true);
+    with_artwork(embed, &track.thumbnail_url, track.platform)
 }
 
 /// Helper to consistently format playlist data across all embeds
@@ -25,14 +40,14 @@ fn populate_playlist_info(
     embed: serenity_prelude::CreateEmbed,
     playlist: &PlaylistMetadata,
 ) -> serenity_prelude::CreateEmbed {
-    embed
+    let embed = embed
         .field(
             "Playlist",
             format!("[{}]({})", playlist.title, playlist.url),
             false,
         )
-        .field("Channel", &playlist.channel, true)
-        .thumbnail(playlist.thumbnail_url.to_string())
+        .field(playlist.platform.uploader_label(), &playlist.channel, true);
+    with_artwork(embed, &playlist.thumbnail_url, playlist.platform)
 }
 
 /// Use for general info or status updates
@@ -58,13 +73,30 @@ pub fn create_error_embed(message: &str) -> serenity_prelude::CreateEmbed {
 
 // --- Playlist Embeds ---
 
+/// Says how many of the playlist's tracks were left out, if any.
+fn with_skipped(
+    embed: serenity_prelude::CreateEmbed,
+    playlist: &PlaylistMetadata,
+) -> serenity_prelude::CreateEmbed {
+    match playlist.skipped {
+        0 => embed,
+        skipped => embed.field("Skipped", skipped_note(skipped), false),
+    }
+}
+
+fn skipped_note(skipped: usize) -> String {
+    let tracks = if skipped == 1 { "track" } else { "tracks" };
+    format!("{skipped} {tracks} can't be played (private, deleted or unavailable).")
+}
+
 pub fn create_queued_playlist_embed(playlist: &PlaylistMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template().title("Playlist Queued");
-    populate_playlist_info(embed, playlist).field(
+    let embed = populate_playlist_info(embed, playlist).field(
         "Total Tracks",
         playlist.items.len().to_string(),
         true,
-    )
+    );
+    with_skipped(embed, playlist)
 }
 
 pub fn create_playing_playlist_embed(playlist: &PlaylistMetadata) -> serenity_prelude::CreateEmbed {
@@ -74,6 +106,7 @@ pub fn create_playing_playlist_embed(playlist: &PlaylistMetadata) -> serenity_pr
         playlist.items.len().to_string(),
         true,
     );
+    embed = with_skipped(embed, playlist);
 
     if let Some(first) = playlist.items.front() {
         embed = embed.field(
@@ -87,22 +120,22 @@ pub fn create_playing_playlist_embed(playlist: &PlaylistMetadata) -> serenity_pr
 
 // --- Track Embeds ---
 
-pub fn create_queued_track_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
+pub fn create_queued_track_embed(track: &TrackMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template().title("Track Queued");
     populate_track_info(embed, track)
 }
 
-pub fn create_playing_track_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
+pub fn create_playing_track_embed(track: &TrackMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template().title("Now Playing");
     populate_track_info(embed, track)
 }
 
-pub fn create_resume_track_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
+pub fn create_resume_track_embed(track: &TrackMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template().title("Playback Resumed");
     populate_track_info(embed, track)
 }
 
-pub fn create_paused_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
+pub fn create_paused_embed(track: &TrackMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template().title("Playback Paused");
     populate_track_info(embed, track)
 }
@@ -110,7 +143,7 @@ pub fn create_paused_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmb
 // --- Skip Embeds ---
 
 pub fn create_skip_track_embed(
-    track: &VideoMetadata,
+    track: &TrackMetadata,
     skipped: usize,
     remaining: usize,
 ) -> serenity_prelude::CreateEmbed {
@@ -184,30 +217,55 @@ pub fn create_queue_overview_embed(
 
 pub fn create_radio_embed(
     is_enabled: bool,
-    seed_track: Option<&VideoMetadata>,
+    seed_track: Option<&TrackMetadata>,
 ) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template().title("Radio Mode");
 
     match (is_enabled, seed_track) {
         (false, _) => embed.description("Radio mode is now **OFF**."),
-        (true, Some(track)) => embed
-            .description("Radio mode is now **ON**.")
-            .field(
-                "Anchored To",
-                format!("[{}]({})", track.title, track.url),
-                false,
-            )
-            .field("Channel", &track.channel, true)
-            .thumbnail(track.thumbnail_url.to_string()),
+        (true, Some(track)) => {
+            let embed = embed
+                .description("Radio mode is now **ON**.")
+                .field(
+                    "Anchored To",
+                    format!("[{}]({})", track.title, track.url),
+                    false,
+                )
+                .field(track.platform.uploader_label(), &track.channel, true);
+            with_artwork(embed, &track.thumbnail_url, track.platform)
+        }
         (true, None) => embed.description(
             "Radio mode is **ON**.\nIt will start automatically queueing tracks once playback begins.",
         ),
     }
 }
 
-pub fn create_radio_playing_embed(track: &VideoMetadata) -> serenity_prelude::CreateEmbed {
+/// Where radio's picks come from, on each platform.
+fn radio_source(platform: Platform) -> &'static str {
+    match platform {
+        Platform::YouTube => "Picked from YouTube's Mix for what you've been listening to.",
+    }
+}
+
+pub fn create_radio_playing_embed(track: &TrackMetadata) -> serenity_prelude::CreateEmbed {
     let embed = create_embed_template()
         .title("Radio Auto-Play")
-        .description("Picked from YouTube's Mix for what you've been listening to.");
+        .description(radio_source(track.platform));
     populate_track_info(embed, track)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Platform, radio_source, skipped_note};
+
+    #[test]
+    fn skipped_note_counts_tracks() {
+        assert!(skipped_note(1).starts_with("1 track can't"));
+        assert!(skipped_note(12).starts_with("12 tracks can't"));
+    }
+
+    #[test]
+    fn radio_names_its_source() {
+        assert!(radio_source(Platform::YouTube).contains("YouTube's Mix"));
+    }
 }
