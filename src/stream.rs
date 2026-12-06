@@ -1,90 +1,245 @@
-use songbird::input::{AudioStream, Input, LiveInput, core::io::ReadOnlySource};
-use std::process::{Command, Stdio};
+use std::{
+    io::{BufRead, BufReader, Read},
+    process::{Child, ChildStderr, Command, Stdio},
+    thread,
+};
+
+use async_trait::async_trait;
+use songbird::input::{
+    AudioStream, AudioStreamError, ChildContainer, Compose, Input, core::io::MediaSource,
+    core::io::ReadOnlySource,
+};
 use tokio::time::Instant;
+use tracing::{debug, warn};
 
 use crate::{
     luna_metric_counter, luna_metric_counter_increment, luna_metric_histogram_record,
     metrics::instruments::instrumented_reader::InstrumentedReader,
 };
 
+/// yt-dlp format selection: Opus audio (format 251) when available, otherwise the best audio.
+const YTDLP_FORMAT: &str = "251/bestaudio";
+
 #[derive(thiserror::Error, Debug)]
 pub enum StreamError {
     #[error("Failed to spawn subprocess {0}: {1}")]
-    Spawn(String, std::io::Error),
+    Spawn(&'static str, std::io::Error),
     #[error("Failed to capture stdout from {0}")]
-    Capture(String),
+    Capture(&'static str),
 }
 
-/// Spawns yt-dlp and pipes it into ffmpeg to deliver a stream to Songbird.
-pub fn create_audio_stream(url: &str) -> Result<Input, StreamError> {
-    let start_time = Instant::now();
-    // Spawn yt-dlp to download the raw audio stream
-    let mut ytdl = Command::new("yt-dlp")
-        .args([
-            "-f",
-            "251/bestaudio",
-            "-o",
-            "-", // Stream to stdout
-            url,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            luna_metric_counter!(StreamErrorsTotal, "stream_error", "yt-dlp");
-            StreamError::Spawn("yt-dlp".to_string(), e)
-        })?;
+/// A yt-dlp → ffmpeg pipe that songbird starts lazily.
+///
+/// songbird calls [`Compose::create`] when the track starts playing, and again when a backward
+/// seek needs the stream from the beginning. Spawn failures therefore surface as track errors
+/// (which also end the track) instead of failing the command that queued it. Both processes are
+/// held in a [`ChildContainer`], which kills and reaps them when songbird drops the stream.
+///
+/// yt-dlp is kept as the downloader on purpose: songbird's built-in `YoutubeDl` input fetches
+/// YouTube's media URLs over plain HTTP, which YouTube's anti-bot measures block.
+#[derive(Debug, Clone)]
+pub struct YtDlpPipe {
+    url: String,
+}
 
-    let ytdl_stdout = ytdl.stdout.take().ok_or_else(|| {
-        luna_metric_counter!(StreamErrorsTotal, "stream_error", "yt-dlp_stdout");
-        StreamError::Capture("yt-dlp".to_string())
-    })?;
+impl YtDlpPipe {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self { url: url.into() }
+    }
 
-    // Spawn ffmpeg to transcode on-the-fly into raw/probe-friendly MP3 data
-    let mut ffmpeg = Command::new("ffmpeg")
-        .args(["-i", "pipe:0", "-c:a", "copy", "-f", "ogg", "-vn", "pipe:1"])
-        .stdin(ytdl_stdout)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            luna_metric_counter!(StreamErrorsTotal, "stream_error", "ffmpeg");
-            StreamError::Spawn("ffmpeg".to_string(), e)
-        })?;
+    /// Spawns yt-dlp piped into ffmpeg and returns both processes, ffmpeg last, as songbird's
+    /// [`ChildContainer`] expects.
+    fn spawn(&self) -> Result<ChildContainer, StreamError> {
+        let mut ytdl = Command::new("yt-dlp")
+            .args([
+                "--quiet",
+                "--no-progress",
+                "-f",
+                YTDLP_FORMAT,
+                "-o",
+                "-", // Stream to stdout
+                &self.url,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                luna_metric_counter!(StreamErrorsTotal, "stream_error", "yt-dlp");
+                StreamError::Spawn("yt-dlp", e)
+            })?;
 
-    let ffmpeg_stdout = ffmpeg.stdout.take().ok_or_else(|| {
-        luna_metric_counter!(StreamErrorsTotal, "stream_error", "ffmpeg_stdout");
-        StreamError::Capture("ffmpeg".to_string())
-    })?;
+        log_stderr("yt-dlp", ytdl.stderr.take());
 
-    let instrumented_stdout = InstrumentedReader::new(ffmpeg_stdout, {
-        let mut first_byte_recorded = false;
-        move |bytes_read| {
-            if !first_byte_recorded {
-                luna_metric_histogram_record!(
-                    StreamStartupDuration,
-                    start_time.elapsed().as_secs_f64(),
-                    "stream",
-                    "ffmpeg"
-                );
-                first_byte_recorded = true;
+        let Some(ytdl_stdout) = ytdl.stdout.take() else {
+            luna_metric_counter!(StreamErrorsTotal, "stream_error", "yt-dlp_stdout");
+            reap(ytdl);
+            return Err(StreamError::Capture("yt-dlp"));
+        };
+
+        // Remux into Matroska without re-encoding. Unlike Ogg, Matroska can hold every audio
+        // codec yt-dlp may fall back to (e.g. AAC), so the copy never fails on codec mismatch.
+        let ffmpeg = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-vn",
+                "-c:a",
+                "copy",
+                "-f",
+                "matroska",
+                "pipe:1",
+            ])
+            .stdin(ytdl_stdout)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+
+        let mut ffmpeg = match ffmpeg {
+            Ok(child) => child,
+            Err(e) => {
+                luna_metric_counter!(StreamErrorsTotal, "stream_error", "ffmpeg");
+                reap(ytdl);
+                return Err(StreamError::Spawn("ffmpeg", e));
             }
+        };
 
-            luna_metric_counter_increment!(
-                AudioBytesStreamedTotal,
-                bytes_read as u64,
+        log_stderr("ffmpeg", ffmpeg.stderr.take());
+
+        if ffmpeg.stdout.is_none() {
+            luna_metric_counter!(StreamErrorsTotal, "stream_error", "ffmpeg_stdout");
+            // ChildContainer kills the last process and waits for all of them.
+            drop(ChildContainer::new(vec![ytdl, ffmpeg]));
+            return Err(StreamError::Capture("ffmpeg"));
+        }
+
+        Ok(ChildContainer::new(vec![ytdl, ffmpeg]))
+    }
+}
+
+#[async_trait]
+impl Compose for YtDlpPipe {
+    fn create(&mut self) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+        let start_time = Instant::now();
+        debug!(url = %self.url, "Starting yt-dlp → ffmpeg pipe.");
+
+        let children = self.spawn().map_err(|e| {
+            warn!(err = %e, url = %self.url, "Failed to start audio stream.");
+            AudioStreamError::Fail(Box::new(e))
+        })?;
+
+        luna_metric_counter!(StreamCreationTotal, "stream", "");
+        Ok(AudioStream {
+            input: Box::new(ReadOnlySource::new(instrument(children, start_time))),
+        })
+    }
+
+    async fn create_async(
+        &mut self,
+    ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+        // Spawning processes is synchronous; songbird uses `create` because of
+        // `should_create_async` below.
+        Err(AudioStreamError::Unsupported)
+    }
+
+    fn should_create_async(&self) -> bool {
+        false
+    }
+}
+
+impl From<YtDlpPipe> for Input {
+    fn from(pipe: YtDlpPipe) -> Self {
+        Input::Lazy(Box::new(pipe))
+    }
+}
+
+/// Wraps the pipe's output to record time to first byte and bytes streamed.
+fn instrument(
+    reader: impl Read + Send + Sync + 'static,
+    start_time: Instant,
+) -> impl Read + Send + Sync {
+    let mut first_byte_recorded = false;
+    InstrumentedReader::new(reader, move |bytes_read| {
+        if !first_byte_recorded {
+            luna_metric_histogram_record!(
+                StreamStartupDuration,
+                start_time.elapsed().as_secs_f64(),
                 "stream",
                 "ffmpeg"
             );
+            first_byte_recorded = true;
         }
-    });
 
-    let media_source = ReadOnlySource::new(instrumented_stdout);
-    let boxed_in: Box<dyn symphonia::core::io::MediaSource> = Box::new(media_source);
+        luna_metric_counter_increment!(
+            AudioBytesStreamedTotal,
+            bytes_read as u64,
+            "stream",
+            "ffmpeg"
+        );
+    })
+}
 
-    let audio_stream = AudioStream { input: boxed_in };
-    let raw_src = LiveInput::Raw(audio_stream);
+/// Forwards a process's stderr to the logs, line by line, until the process exits.
+fn log_stderr(process: &'static str, stderr: Option<ChildStderr>) {
+    let Some(stderr) = stderr else {
+        return;
+    };
 
-    luna_metric_counter!(StreamCreationTotal, "stream", "");
-    Ok(Input::Live(raw_src, None))
+    let spawned = thread::Builder::new()
+        .name(format!("{process}-stderr"))
+        .spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if is_expected_shutdown_error(&line) {
+                    debug!(process, "{line}");
+                } else {
+                    warn!(process, "{line}");
+                }
+            }
+        });
+
+    if let Err(e) = spawned {
+        warn!(process, err = %e, "Could not start stderr logger.");
+    }
+}
+
+/// Whether a stderr line is the expected result of stopping a track rather than a real failure.
+///
+/// Skipping or stopping a track kills ffmpeg first, so yt-dlp's next write to the pipe fails with
+/// "Broken pipe" (EPIPE). Logging that as a warning would flag every skip as an error.
+fn is_expected_shutdown_error(line: &str) -> bool {
+    line.contains("Broken pipe")
+}
+
+/// Kills and waits for a process that won't be handed to a [`ChildContainer`].
+fn reap(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_expected_shutdown_error;
+
+    #[test]
+    fn broken_pipe_is_expected_on_shutdown() {
+        assert!(is_expected_shutdown_error(
+            "ERROR: unable to write data: [Errno 32] Broken pipe"
+        ));
+    }
+
+    #[test]
+    fn other_errors_are_not_expected() {
+        for line in [
+            "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot",
+            "WARNING: [youtube] [jsc:bun] bun version 1.4.5 is not supported!",
+            "pipe:0: Invalid data found when processing input",
+        ] {
+            assert!(!is_expected_shutdown_error(line), "line: {line}");
+        }
+    }
 }

@@ -3,8 +3,9 @@ use crate::{
     event_handlers::queue_handler::QueueHandler,
     models::{DiscordError, InternalError, QueueElement, RuntimeError},
     server::Context,
+    stream::YtDlpPipe,
 };
-use songbird::{Event, TrackEvent};
+use songbird::{Event, TrackEvent, input::Input};
 use tracing::{error, instrument, trace};
 
 #[instrument(skip_all, fields(guild_id = %ctx.guild_id().unwrap_or_default()))]
@@ -52,14 +53,12 @@ pub async fn start_queue_playback(ctx: &Context<'_>) -> Result<(), RuntimeError>
     let manager_lock = manager.get_or_insert(guild_id);
     trace!("Commencing download and audio conversion of video.");
 
-    let track_input = crate::stream::create_audio_stream(&url).map_err(|e| {
-        error!(err = %e, "Failed to instantiate custom audio stream pipeline.");
-        InternalError::Stream(e)
-    })?;
+    // The pipe starts when songbird begins playback; failures end the track with an error event.
+    let track_input: Input = YtDlpPipe::new(url).into();
 
     let mut call_guard = manager_lock.lock().await;
     trace!("Attempting to play converted track.");
-    let t_handle = call_guard.play(track_input.into());
+    let t_handle = call_guard.play_input(track_input);
 
     if let Err(e) = t_handle.add_event(
         Event::Track(TrackEvent::End),
