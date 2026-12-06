@@ -1,18 +1,7 @@
 use tracing::{error, info, level_filters::LevelFilter};
 use tracing_subscriber::EnvFilter;
 
-pub mod actions;
-pub mod checks;
-pub mod commands;
-pub mod configuration;
-pub mod embeds;
-pub mod event_handlers;
-pub mod metrics;
-pub mod models;
-mod server;
-pub mod stream;
-
-use models::LunaError;
+use luna_rs::{configuration, models::LunaError, server};
 
 #[tokio::main]
 async fn main() -> Result<(), LunaError> {

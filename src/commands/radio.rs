@@ -20,4 +20,3 @@ pub async fn radio(ctx: Context<'_>) -> Result<(), RuntimeError> {
     playback_actions::toggle_radio_mode(&ctx).await?;
     Ok(())
 }
-
