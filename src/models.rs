@@ -9,7 +9,7 @@ pub use playback_state::{NextStep, PlaybackState, TrackSource};
 pub use queue_element::QueueElement;
 
 pub use youtube::{
-    YoutubeMetadata, mix, playlist_metadata::PlaylistMetadata, video_metadata::VideoMetadata,
+    YoutubeMetadata, playlist_metadata::PlaylistMetadata, video_metadata::VideoMetadata,
 };
 
 use crate::models::youtube::YoutubeError;

@@ -41,10 +41,10 @@ It does what it says on the tin—nothing more, nothing less.
 ## Configuration
 
 To run the bot, you will need a Discord bot token, in a secrets file at the
-root of the project. YouTube needs no API key: the bot reads it with yt-dlp. Release builds (production) read
-`Secrets.toml`, and debug builds (the dev bot, `cargo run`) read
-`Secrets.dev.toml`, which also needs the ID of the server to register commands
-in. Both are gitignored. Start from the templates:
+root of the project. YouTube needs no API key: the bot reads it with yt-dlp.
+Release builds (production) read `Secrets.toml`, and debug builds (the dev bot,
+`cargo run`) read `Secrets.dev.toml`, which also needs the ID of the server to
+register commands in. Both are gitignored. Start from the templates:
 
 ```bash
 cp Secrets.example.toml Secrets.toml

@@ -66,7 +66,7 @@ mod tests {
         let json = playlist(&[
             entry(SEED, "Seed"),
             entry("bbbbbbbbbbb", "Second"),
-            entry("ccccccccccc", "Third &amp; last"),
+            entry("ccccccccccc", "Third & last"),
         ]);
 
         let tracks = parse_mix(&json, SEED).expect("valid JSON");
@@ -81,7 +81,7 @@ mod tests {
             second.thumbnail_url, "https://i.ytimg.com/vi/bbbbbbbbbbb/large.jpg",
             "the widest thumbnail is used"
         );
-        assert_eq!(tracks[1].title, "Third & last", "HTML entities are decoded");
+        assert_eq!(tracks[1].title, "Third & last");
     }
 
     #[test]

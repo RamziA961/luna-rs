@@ -11,7 +11,7 @@ use crate::{
         error_handler::ErrorHandler,
         playable_timer::{PlayTrigger, PlayableTimer},
     },
-    models::{GuildState, NextStep, TrackSource, VideoMetadata, mix},
+    models::{GuildState, NextStep, TrackSource, VideoMetadata, youtube::mix},
     stream::YtDlpPipe,
 };
 

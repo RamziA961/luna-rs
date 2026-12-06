@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn playlist_keeps_its_details_and_playable_entries() {
         let json = format!(
-            r#"{{"id": "PL1", "title": "Hits &amp; more", "channel": "Chillax",
+            r#"{{"id": "PL1", "title": "Hits & more", "channel": "Chillax",
                 "thumbnails": [{{"url": "small", "width": 168}}, {{"url": "large", "width": 336}}],
                 "entries": [{}, null, {{"id": "private0000", "title": "[Private video]"}}, {}]}}"#,
             entry("aaaaaaaaaaa"),

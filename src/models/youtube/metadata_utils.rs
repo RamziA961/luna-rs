@@ -2,7 +2,6 @@ use crate::models::{
     PlaylistMetadata, VideoMetadata,
     youtube::{PLAYLIST_URI, SINGLE_URI},
 };
-use html_escape::decode_html_entities;
 use std::collections::VecDeque;
 
 /// YouTube's standard thumbnail for a video, which every video has.
@@ -21,8 +20,8 @@ pub fn assemble_metadata(
 
     Some(VideoMetadata {
         id: id.to_string(),
-        title: decode_html_entities(title).to_string(),
-        channel: decode_html_entities(channel).to_string(),
+        title: title.to_string(),
+        channel: channel.to_string(),
         url: format!("{SINGLE_URI}{id}"),
         thumbnail_url: thumb.to_string(),
     })
@@ -39,8 +38,8 @@ pub fn assemble_playlist_metadata(
 
     Some(PlaylistMetadata {
         id: id.to_string(),
-        title: decode_html_entities(title).to_string(),
-        channel: decode_html_entities(channel).to_string(),
+        title: title.to_string(),
+        channel: channel.to_string(),
         url: format!("{PLAYLIST_URI}{id}"),
         thumbnail_url: thumb.to_string(),
         items: VecDeque::new(),
@@ -60,16 +59,17 @@ mod tests {
     }
 
     #[test]
-    fn video_metadata_decodes_entities_and_builds_url() {
+    fn video_metadata_keeps_text_as_given_and_builds_url() {
+        // oEmbed and yt-dlp return plain text, so a literal "&amp;" in a title is part of it.
         let metadata = assemble_metadata(
             Some("dQw4w9WgXcQ"),
-            Some("Rock &amp; Roll &#39;Live&#39;"),
-            Some("Tom &quot;T&quot;"),
+            Some("Rock & Roll &amp; 'Live'"),
+            Some("Tom \"T\""),
             Some("https://i.ytimg.com/thumb.jpg"),
         )
         .expect("all fields present");
 
-        assert_eq!(metadata.title, "Rock & Roll 'Live'");
+        assert_eq!(metadata.title, "Rock & Roll &amp; 'Live'");
         assert_eq!(metadata.channel, "Tom \"T\"");
         assert_eq!(metadata.url, "https://youtube.com/watch?v=dQw4w9WgXcQ");
     }
@@ -91,7 +91,7 @@ mod tests {
     fn playlist_metadata_builds_url_with_no_items() {
         let metadata = assemble_playlist_metadata(
             Some("PL123"),
-            Some("Mix &amp; Match"),
+            Some("Mix & Match"),
             Some("Channel"),
             Some("https://i.ytimg.com/thumb.jpg"),
         )
