@@ -42,3 +42,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --all-features
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    env:
+      # Bump deliberately; yt-dlp changes often.
+      YT_DLP_VERSION: "2026.12.6"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ffmpeg and yt-dlp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          pipx install "yt-dlp==${YT_DLP_VERSION}"
+          ffmpeg -version | head -1
+          yt-dlp --version
+      # These tests run the real yt-dlp → ffmpeg pipe against locally served audio, so they
+      # never contact YouTube.
+      - name: Run integration tests
+        run: cargo test --test stream_pipeline -- --ignored

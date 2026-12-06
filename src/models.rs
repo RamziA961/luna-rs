@@ -13,7 +13,7 @@ pub use youtube::{
     video_metadata::VideoMetadata,
 };
 
-use crate::{models::youtube::YoutubeError, stream::StreamError};
+use crate::models::youtube::YoutubeError;
 
 #[derive(thiserror::Error, Debug)]
 pub enum LunaError {
@@ -63,7 +63,4 @@ pub enum InternalError {
 
     #[error("Missing dependency: {0}")]
     DependencyMissing(String),
-
-    #[error("Streaming error: {0}")]
-    Stream(#[from] StreamError),
 }

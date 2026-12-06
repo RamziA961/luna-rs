@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use poise::serenity_prelude::{self, CacheHttp, GuildChannel, GuildId};
-use songbird::{Event, EventContext, EventHandler};
+use songbird::{Event, EventContext, EventHandler, input::Input};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, instrument, trace};
@@ -8,7 +8,7 @@ use tracing::{error, instrument, trace};
 use crate::{
     embeds,
     models::{GuildState, VideoMetadata, YoutubeClient},
-    stream,
+    stream::YtDlpPipe,
 };
 
 #[derive(Debug, Clone)]
@@ -130,26 +130,22 @@ impl QueueHandler {
             error!(err = %e, "Failed to send playback embed notification.");
         }
 
-        match stream::create_audio_stream(&track.url) {
-            Ok(track_input) => {
-                let track_handle = call_guard.play(track_input.into());
+        // The pipe starts when songbird begins playback; failures end the track with an error
+        // event, which also fires TrackEvent::End and moves the queue on.
+        let track_input: Input = YtDlpPipe::new(track.url).into();
+        let track_handle = call_guard.play_input(track_input);
 
-                if let Err(e) =
-                    track_handle.add_event(Event::Track(songbird::TrackEvent::End), self.clone())
-                {
-                    error!(err = %e, "Failed to cascade next track event handler.");
-                }
+        if let Err(e) =
+            track_handle.add_event(Event::Track(songbird::TrackEvent::End), self.clone())
+        {
+            error!(err = %e, "Failed to cascade next track event handler.");
+        }
 
-                let mut map_guard = self.guild_map.write().await;
-                if let Some(guild_state) = map_guard.get_mut(guild_key) {
-                    guild_state
-                        .playback_state
-                        .set_track_handle(Some(track_handle));
-                }
-            }
-            Err(err_msg) => {
-                error!(err = %err_msg, "Failed to transition to the next track stream.");
-            }
+        let mut map_guard = self.guild_map.write().await;
+        if let Some(guild_state) = map_guard.get_mut(guild_key) {
+            guild_state
+                .playback_state
+                .set_track_handle(Some(track_handle));
         }
     }
 }
