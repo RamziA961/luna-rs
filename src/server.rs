@@ -18,7 +18,6 @@ pub type Context<'a> = poise::Context<'a, ServerState, RuntimeError>;
 #[derive(Debug, Clone)]
 pub struct ServerState {
     pub configuration_variables: ConfigurationVariables,
-    pub request_client: reqwest::Client,
     pub youtube_client: models::YoutubeClient,
     pub guild_map: Arc<RwLock<HashMap<String, models::GuildState>>>,
 }
@@ -139,7 +138,7 @@ impl Server {
         vars: ConfigurationVariables,
     ) -> Result<ServerState, RuntimeError> {
         // Initialize crypto provider
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .expect("Failed to install rustls crypto provider");
 
@@ -157,7 +156,6 @@ impl Server {
 
         Ok(ServerState {
             youtube_client,
-            request_client: reqwest::Client::new(),
             configuration_variables: vars,
             guild_map,
         })
