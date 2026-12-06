@@ -34,7 +34,7 @@ fn mix_tracks(entries: Vec<FlatEntry>, seed_id: &str) -> Vec<VideoMetadata> {
 
 #[cfg(test)]
 fn parse_mix(json: &[u8], seed_id: &str) -> Result<Vec<VideoMetadata>, serde_json::Error> {
-    ytdlp::parse_listing(json).map(|entries| mix_tracks(entries, seed_id))
+    ytdlp::parse_listing(json).map(|listing| mix_tracks(listing.entries, seed_id))
 }
 
 #[cfg(test)]

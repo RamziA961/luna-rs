@@ -1,7 +1,5 @@
-use super::{YoutubeError, metadata_utils, video_metadata::VideoMetadata};
-use google_youtube3::api::Playlist;
+use super::video_metadata::VideoMetadata;
 use std::{collections::VecDeque, fmt::Display};
-use tracing::{error, instrument};
 
 #[derive(Debug, Clone)]
 pub struct PlaylistMetadata {
@@ -22,25 +20,5 @@ impl Display for PlaylistMetadata {
             self.channel,
             self.items.len()
         )
-    }
-}
-
-impl TryFrom<&Playlist> for PlaylistMetadata {
-    type Error = YoutubeError;
-
-    #[instrument(skip_all)]
-    fn try_from(value: &Playlist) -> Result<Self, Self::Error> {
-        let snippet = value.snippet.as_ref().ok_or(YoutubeError::Conversion)?;
-
-        metadata_utils::assemble_playlist_metadata(
-            value.id.as_deref(),
-            snippet.title.as_deref(),
-            snippet.channel_title.as_deref(),
-            metadata_utils::extract_thumbnail(snippet.thumbnails.as_ref()),
-        )
-        .ok_or_else(|| {
-            error!("Playlist to PlaylistMetadata conversion failed.");
-            YoutubeError::Conversion
-        })
     }
 }

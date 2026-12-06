@@ -2,25 +2,12 @@ use crate::models::{
     PlaylistMetadata, VideoMetadata,
     youtube::{PLAYLIST_URI, SINGLE_URI},
 };
-use google_youtube3::api::ThumbnailDetails;
 use html_escape::decode_html_entities;
 use std::collections::VecDeque;
 
-/// Safely evaluates if the live broadcast state implies an active live stream.
-pub fn is_live_stream(live_content: Option<&String>) -> bool {
-    live_content.is_some_and(|status| status != "none")
-}
-
-/// Cascades down thumbnail options from highest resolution to lowest fallback.
-pub fn extract_thumbnail(details: Option<&ThumbnailDetails>) -> Option<&str> {
-    let d = details?;
-    d.maxres
-        .as_ref()
-        .or(d.high.as_ref())
-        .or(d.medium.as_ref())
-        .or(d.standard.as_ref())
-        .or(d.default.as_ref())
-        .and_then(|t| t.url.as_deref())
+/// YouTube's standard thumbnail for a video, which every video has.
+pub fn default_thumbnail(id: &str) -> String {
+    format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
 }
 
 /// Houses the shared core assembly logic for constructing VideoMetadata structures.
@@ -63,46 +50,13 @@ pub fn assemble_playlist_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use google_youtube3::api::Thumbnail;
-
-    fn thumb(url: &str) -> Option<Thumbnail> {
-        Some(Thumbnail {
-            url: Some(url.to_string()),
-            ..Default::default()
-        })
-    }
 
     #[test]
-    fn live_stream_detection() {
-        assert!(!is_live_stream(None));
-        assert!(!is_live_stream(Some(&"none".to_string())));
-        assert!(is_live_stream(Some(&"live".to_string())));
-        assert!(is_live_stream(Some(&"upcoming".to_string())));
-    }
-
-    #[test]
-    fn thumbnail_prefers_highest_resolution() {
-        let details = ThumbnailDetails {
-            default: thumb("default"),
-            medium: thumb("medium"),
-            high: thumb("high"),
-            maxres: thumb("maxres"),
-            ..Default::default()
-        };
-        assert_eq!(extract_thumbnail(Some(&details)), Some("maxres"));
-
-        let details = ThumbnailDetails {
-            default: thumb("default"),
-            medium: thumb("medium"),
-            ..Default::default()
-        };
-        assert_eq!(extract_thumbnail(Some(&details)), Some("medium"));
-    }
-
-    #[test]
-    fn thumbnail_missing() {
-        assert_eq!(extract_thumbnail(None), None);
-        assert_eq!(extract_thumbnail(Some(&ThumbnailDetails::default())), None);
+    fn default_thumbnail_is_hqdefault() {
+        assert_eq!(
+            default_thumbnail("dQw4w9WgXcQ"),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        );
     }
 
     #[test]

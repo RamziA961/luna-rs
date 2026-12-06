@@ -79,8 +79,7 @@ pub async fn search(
             .search_playlist(&query)
             .await
             .map(QueueElement::Playlist),
-    }
-    .map_err(RuntimeError::Youtube)?;
+    }?;
 
     trace!(queue_element=%queue_element, "Adding queue element to queue.");
     playback_actions::add_element_to_queue(&ctx, queue_element).await?;

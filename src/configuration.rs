@@ -8,7 +8,6 @@ const CONFIG_SOURCE: &str = "Secrets.dev.toml";
 #[derive(Debug, Clone)]
 pub struct ConfigurationVariables {
     discord_token: String,
-    youtube_api_key: String,
     #[cfg(debug_assertions)]
     dev_guild_id: u64,
 }
@@ -34,7 +33,6 @@ impl ConfigurationVariables {
     fn from_config(config: &Config) -> Result<Self, ConfigError> {
         Ok(Self {
             discord_token: config.get_string("DISCORD_TOKEN")?,
-            youtube_api_key: config.get_string("YOUTUBE_API_KEY")?,
             #[cfg(debug_assertions)]
             dev_guild_id: config.get::<u64>("GUILD_ID")?,
         })
@@ -42,10 +40,6 @@ impl ConfigurationVariables {
 
     pub fn discord_token(&self) -> &str {
         &self.discord_token
-    }
-
-    pub fn youtube_api_key(&self) -> &str {
-        &self.youtube_api_key
     }
 
     #[cfg(debug_assertions)]
@@ -71,14 +65,12 @@ mod tests {
         let vars = load(
             r#"
             DISCORD_TOKEN = "token"
-            YOUTUBE_API_KEY = "key"
             GUILD_ID = 887875067445407804
             "#,
         )
         .expect("complete config should load");
 
         assert_eq!(vars.discord_token(), "token");
-        assert_eq!(vars.youtube_api_key(), "key");
         #[cfg(debug_assertions)]
         assert_eq!(vars.dev_guild_id(), 887_875_067_445_407_804);
     }
@@ -95,21 +87,31 @@ mod tests {
     }
 
     #[test]
+    fn retired_youtube_api_key_is_ignored() {
+        // Secrets files from before the API was dropped still load.
+        let vars = load(
+            r#"
+            DISCORD_TOKEN = "token"
+            YOUTUBE_API_KEY = "key"
+            GUILD_ID = 1
+            "#,
+        )
+        .expect("an old secrets file should load");
+        assert_eq!(vars.discord_token(), "token");
+    }
+
+    #[test]
     fn missing_key_is_an_error_not_a_panic() {
-        let err = load(r#"YOUTUBE_API_KEY = "key""#).expect_err("token is missing");
+        let err = load("GUILD_ID = 1").expect_err("token is missing");
         assert!(err.to_string().contains("DISCORD_TOKEN"), "error: {err}");
     }
 
     #[test]
     fn environment_overrides_the_file() {
-        let env = [
-            ("DISCORD_TOKEN", "from-env"),
-            ("YOUTUBE_API_KEY", "key-from-env"),
-            ("GUILD_ID", "1"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+        let env = [("DISCORD_TOKEN", "from-env"), ("GUILD_ID", "1")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
 
         let config = Config::builder()
             .add_source(config::File::from_str(
@@ -122,6 +124,5 @@ mod tests {
         let vars = ConfigurationVariables::from_config(&config).expect("config should load");
 
         assert_eq!(vars.discord_token(), "from-env");
-        assert_eq!(vars.youtube_api_key(), "key-from-env");
     }
 }

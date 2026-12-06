@@ -140,7 +140,7 @@ impl Server {
         Self::register_commands(ctx, &fw.options().commands, &vars).await?;
 
         // Initialize State
-        let youtube_client = models::YoutubeClient::new(vars.youtube_api_key());
+        let youtube_client = models::YoutubeClient::new();
         let guild_map = Arc::new(RwLock::new(HashMap::new()));
 
         {

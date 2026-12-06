@@ -34,10 +34,21 @@ pub enum RuntimeError {
     Discord(#[from] DiscordError),
 
     #[error("Youtube error occurred. {0}")]
-    Youtube(#[from] YoutubeError),
+    Youtube(YoutubeError),
 
     #[error("{0}")]
     User(String),
+}
+
+impl From<YoutubeError> for RuntimeError {
+    /// Errors the user caused (a bad link, a private video) are shown to them as they are;
+    /// lookup failures stay bot errors.
+    fn from(err: YoutubeError) -> Self {
+        match err.user_message() {
+            Some(message) => Self::User(message.to_string()),
+            None => Self::Youtube(err),
+        }
+    }
 }
 
 #[derive(thiserror::Error, Debug)]

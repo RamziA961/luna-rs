@@ -1,18 +1,9 @@
-use google_youtube3::hyper_rustls;
-use google_youtube3::{
-    YouTube,
-    common::NoToken,
-    hyper_rustls::HttpsConnector,
-    hyper_util::{
-        client::legacy::{Client, connect::HttpConnector},
-        rt::TokioExecutor,
-    },
-};
-use std::fmt::Debug;
-use tracing::{error, info, instrument, trace};
+use std::{fmt::Debug, time::Duration};
+use tracing::{debug, info, instrument, trace, warn};
 
 mod metadata_utils;
 pub mod mix;
+mod oembed;
 pub mod playlist_metadata;
 pub mod video_metadata;
 mod ytdlp;
@@ -29,25 +20,17 @@ pub enum YoutubeMetadata {
 const SINGLE_URI: &str = "https://youtube.com/watch?v=";
 const PLAYLIST_URI: &str = "https://youtube.com/playlist?list=";
 
-/// The most tracks queued from one playlist. Each 50 cost 1 unit of API quota.
-const PLAYLIST_CAP: u32 = 200;
+/// The most tracks queued from one playlist.
+const PLAYLIST_CAP: usize = 200;
 /// How many search results to read, so a live stream at the top doesn't fail the search.
 const SEARCH_RESULTS: usize = 5;
 /// YouTube's results filter for playlists only.
 const PLAYLIST_FILTER: &str = "EgIQAw==";
-/// The most items the YouTube API returns in one page.
-const MAX_PAGE_SIZE: u32 = 50;
+/// How long an oEmbed request may take before falling back to yt-dlp.
+const OEMBED_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How many items to request in the next page, or `None` once `collected` reaches `n_items`.
-fn next_page_size(collected: usize, n_items: u32) -> Option<u32> {
-    let remaining = (n_items as usize)
-        .checked_sub(collected)
-        .filter(|&r| r > 0)?;
-    Some(remaining.min(MAX_PAGE_SIZE as usize) as u32)
-}
-
-/// The first playlist in playlist search results. Mixes (`RD…`) are skipped: the API can't load
-/// them.
+/// The first playlist in playlist search results. Mixes (`RD…`) are skipped: they're generated
+/// from a single video, not the playlist the search was for.
 fn first_playlist_id(entries: &[ytdlp::FlatEntry]) -> Option<&str> {
     entries
         .iter()
@@ -57,56 +40,73 @@ fn first_playlist_id(entries: &[ytdlp::FlatEntry]) -> Option<&str> {
 
 #[derive(thiserror::Error, Debug)]
 pub enum YoutubeError {
-    #[error("Failed to extract video information from results.")]
-    Conversion,
-
-    #[error("Requested resource not found.")]
-    NotFound,
-
-    #[error("{0}")]
-    Api(google_youtube3::Error),
-
-    #[error("Invalid Youtube URL provided.")]
+    #[error("Not a YouTube video or playlist link.")]
     Url,
 
-    #[error("Unsupported Error: {0}")]
-    Unsupported(String),
+    #[error("Nothing playable found.")]
+    NotFound,
+
+    #[error("Live streams can't be played.")]
+    Live,
 
     #[error("{0}")]
     Lookup(#[from] ytdlp::LookupError),
 }
 
+impl YoutubeError {
+    /// What to tell the user, for errors caused by what they asked for rather than by the bot.
+    pub fn user_message(&self) -> Option<&'static str> {
+        match self {
+            Self::Url => Some("That isn't a YouTube video or playlist link."),
+            Self::NotFound => Some(
+                "Couldn't find anything playable. The video or playlist may be private, deleted \
+                 or unavailable.",
+            ),
+            Self::Live => Some("Live streams can't be played yet."),
+            Self::Lookup(_) => None,
+        }
+    }
+}
+
+/// Maps a yt-dlp lookup that YouTube refused (a missing, private or unavailable video or
+/// playlist) to [`YoutubeError::NotFound`], keeping timeouts and spawn failures as bot errors.
+fn not_found_if_refused(err: ytdlp::LookupError) -> YoutubeError {
+    match err {
+        ytdlp::LookupError::Failed(reason) => {
+            info!(%reason, "YouTube refused the lookup.");
+            YoutubeError::NotFound
+        }
+        other => YoutubeError::Lookup(other),
+    }
+}
+
+/// Loads YouTube videos, playlists and search results, with no API key: oEmbed for single videos,
+/// yt-dlp for everything else.
 #[derive(Clone)]
 pub struct YoutubeClient {
-    api_key: String,
-    client: YouTube<HttpsConnector<HttpConnector>>,
+    http: reqwest::Client,
 }
 
 impl Debug for YoutubeClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("YoutubeClient")
-            .field("client", &"<...>")
-            .finish_non_exhaustive()
+        f.debug_struct("YoutubeClient").finish_non_exhaustive()
+    }
+}
+
+impl Default for YoutubeClient {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl YoutubeClient {
-    pub fn new(api_key: &str) -> Self {
-        let client = Client::builder(TokioExecutor::new());
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
-            .unwrap()
-            .https_only()
-            .enable_http1()
-            .build();
-
-        let client = client.build(connector);
-        let hub = YouTube::new(client, NoToken);
-
-        Self {
-            api_key: api_key.to_string(),
-            client: hub,
-        }
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .timeout(OEMBED_TIMEOUT)
+            .build()
+            .expect("the HTTP client's settings are fixed, so building it can't fail");
+        Self { http }
     }
 
     #[instrument]
@@ -117,7 +117,7 @@ impl YoutubeClient {
             YoutubeError::Url
         })?;
 
-        // Attempt to extract a video ID first
+        // A watch URL that also names a playlist plays the video.
         if let Some(id) = Self::extract_video_id(&parsed_url) {
             trace!(video_id=%id, "URL designated as video.");
             let metadata = self.get_video_metadata(&id).await?;
@@ -125,7 +125,6 @@ impl YoutubeClient {
             return Ok(YoutubeMetadata::Track(metadata));
         }
 
-        // Fallback to attempting to extract a playlist ID
         if let Some(id) = Self::extract_playlist_id(&parsed_url) {
             trace!(playlist_id=%id, "URL designated as playlist.");
             let metadata = self.get_playlist_metadata(&id).await?;
@@ -133,13 +132,11 @@ impl YoutubeClient {
             return Ok(YoutubeMetadata::Playlist(metadata));
         }
 
-        // If neither worked, the URL format is unsupported
         trace!(url=?parsed_url, "Reporting URL as error.");
         Err(YoutubeError::Url)
     }
 
-    /// Finds the top playable video for `query`. Searches with yt-dlp, which uses no API quota;
-    /// `search.list` costs 100 units.
+    /// Finds the top playable video for `query` with yt-dlp.
     #[instrument(skip(self))]
     pub async fn search_video(&self, query: &str) -> Result<VideoMetadata, YoutubeError> {
         trace!("Searching for video");
@@ -154,8 +151,7 @@ impl YoutubeClient {
             })
     }
 
-    /// Finds the top playlist for `query` with yt-dlp, then loads it through the API (1 unit, plus
-    /// 1 per 50 tracks) like a playlist URL.
+    /// Finds the top playlist for `query` with yt-dlp, then loads it like a playlist link.
     #[instrument(skip(self))]
     pub async fn search_playlist(&self, query: &str) -> Result<PlaylistMetadata, YoutubeError> {
         trace!("Searching for playlist");
@@ -174,118 +170,47 @@ impl YoutubeClient {
         self.get_playlist_metadata(playlist_id).await
     }
 
+    /// Looks the video up with oEmbed, or with yt-dlp (about 3 s) when oEmbed can't describe it:
+    /// a video whose owner disabled embedding, or an oEmbed failure.
     #[instrument(skip(self))]
     pub async fn get_video_metadata(&self, video_id: &str) -> Result<VideoMetadata, YoutubeError> {
         trace!("Requested video metadata");
-        let (_, list) = self
-            .client
-            .videos()
-            .list(&vec!["snippet".to_string()])
-            .add_id(video_id)
-            .param("key", &self.api_key)
-            .doit()
+        match oembed::video(&self.http, video_id).await {
+            Ok(oembed::Lookup::Found(metadata)) => return Ok(metadata),
+            Ok(oembed::Lookup::Missing) => return Err(YoutubeError::NotFound),
+            Ok(oembed::Lookup::Refused(status)) => {
+                debug!(%status, "oEmbed refused the video; looking it up with yt-dlp.");
+            }
+            Err(e) => warn!(err = %e, "oEmbed request failed; looking the video up with yt-dlp."),
+        }
+
+        let entry = ytdlp::video(&format!("{SINGLE_URI}{video_id}"))
             .await
-            .map_err(|e| {
-                error!(err=%e, "Error fetching resource.");
-                YoutubeError::Api(e)
-            })?;
-
-        let video = list
-            .items
-            .as_ref()
-            .and_then(|items| items.first())
-            .ok_or_else(|| {
-                error!("Failed to requested video resource by ID.");
-                YoutubeError::NotFound
-            })?;
-
-        VideoMetadata::try_from(video)
+            .map_err(not_found_if_refused)?;
+        if entry.is_live() {
+            return Err(YoutubeError::Live);
+        }
+        entry.into_track().ok_or(YoutubeError::NotFound)
     }
 
+    /// Loads the playlist and its first [`PLAYLIST_CAP`] playable tracks with yt-dlp.
     #[instrument(skip(self))]
     pub async fn get_playlist_metadata(
         &self,
         playlist_id: &str,
     ) -> Result<PlaylistMetadata, YoutubeError> {
         trace!("Requested playlist metadata");
-        let metadata_request = self
-            .client
-            .playlists()
-            .list(&vec!["snippet".to_string()])
-            .add_id(playlist_id)
-            .param("key", &self.api_key)
-            .max_results(1);
+        let listing = ytdlp::listing(&format!("{PLAYLIST_URI}{playlist_id}"), PLAYLIST_CAP)
+            .await
+            .map_err(not_found_if_refused)?;
 
-        // Run concurrently
-        let (playlist_res, items_res) = tokio::join!(
-            metadata_request.doit(),
-            self.fetch_playlist_items(playlist_id, PLAYLIST_CAP)
-        );
-
-        // Map and clean up
-        let (_, list) = playlist_res.map_err(|e| {
-            error!(err=%e, "Error fetching playlist resource.");
-            YoutubeError::Api(e)
-        })?;
-
-        let items = items_res?;
-
-        let playlist = list
-            .items
-            .as_ref()
-            .and_then(|items| items.first())
+        listing
+            .into_playlist()
+            .filter(|playlist| !playlist.items.is_empty())
             .ok_or_else(|| {
-                error!("Failed to requested playlist resource by ID.");
+                info!("Playlist has no playable tracks.");
                 YoutubeError::NotFound
-            })?;
-
-        let mut metadata = PlaylistMetadata::try_from(playlist)?;
-        metadata.items.extend(items);
-        Ok(metadata)
-    }
-
-    async fn fetch_playlist_items(
-        &self,
-        playlist_id: &str,
-        n_items: u32,
-    ) -> Result<Vec<VideoMetadata>, YoutubeError> {
-        let mut page_token: Option<String> = None;
-        let mut playlist_items = Vec::new();
-
-        while let Some(page_size) = next_page_size(playlist_items.len(), n_items) {
-            let mut request = self
-                .client
-                .playlist_items()
-                .list(&vec!["snippet".to_string()])
-                .playlist_id(playlist_id)
-                .param("key", &self.api_key)
-                .max_results(page_size);
-
-            if let Some(ref token) = page_token {
-                request = request.page_token(token);
-            }
-
-            let (_, response) = request.doit().await.map_err(YoutubeError::Api)?;
-
-            if let Some(items) = response.items {
-                let valid_metadata = items.into_iter().filter_map(|item| {
-                    VideoMetadata::try_from(&item)
-                        .map_err(|_| trace!("Skipped playlist item"))
-                        .ok()
-                });
-                playlist_items.extend(valid_metadata);
-            }
-
-            // Skipped items can leave a page short, so keep paging until n_items are collected or
-            // the playlist runs out.
-            let Some(next_token) = response.next_page_token else {
-                break;
-            };
-            page_token = Some(next_token);
-        }
-
-        playlist_items.truncate(n_items as usize);
-        Ok(playlist_items)
+            })
     }
 
     /// Robustly extracts a YouTube video ID from various URL formats.
@@ -422,27 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn page_size_asks_only_for_what_is_still_needed() {
-        use super::next_page_size;
-
-        // Radio asks for 10: one page of 10, not 50.
-        assert_eq!(next_page_size(0, 10), Some(10));
-        // Some items were skipped, so ask for the rest.
-        assert_eq!(next_page_size(7, 10), Some(3));
-        assert_eq!(next_page_size(10, 10), None);
-        assert_eq!(next_page_size(12, 10), None);
-    }
-
-    #[test]
-    fn page_size_is_capped_by_the_api_limit() {
-        use super::next_page_size;
-
-        assert_eq!(next_page_size(0, 120), Some(50));
-        assert_eq!(next_page_size(100, 120), Some(20));
-        assert_eq!(next_page_size(0, 0), None);
-    }
-
-    #[test]
     fn playlist_search_takes_the_first_loadable_playlist() {
         use super::{first_playlist_id, ytdlp::parse_listing};
 
@@ -452,10 +356,12 @@ mod tests {
             {"_type": "url", "id": "PLfirst", "title": "First"},
             {"_type": "url", "id": "PLsecond", "title": "Second"}
         ]}"#;
-        let entries = parse_listing(json).expect("valid JSON");
+        let entries = parse_listing(json).expect("valid JSON").entries;
         assert_eq!(first_playlist_id(&entries), Some("PLfirst"));
 
-        let empty = parse_listing(br#"{"entries": []}"#).expect("valid JSON");
+        let empty = parse_listing(br#"{"entries": []}"#)
+            .expect("valid JSON")
+            .entries;
         assert_eq!(first_playlist_id(&empty), None);
     }
 
@@ -470,6 +376,7 @@ mod tests {
         ]}"#;
         let top = parse_listing(json)
             .expect("valid JSON")
+            .entries
             .into_iter()
             .find_map(FlatEntry::into_track);
         assert_eq!(top.map(|t| t.id), Some("playable000".to_string()));
