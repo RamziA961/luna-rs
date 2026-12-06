@@ -3,9 +3,7 @@ use crate::{
     event_handlers::queue_handler::QueueHandler,
     models::{DiscordError, InternalError, QueueElement, RuntimeError},
     server::Context,
-    stream::YtDlpPipe,
 };
-use songbird::{Event, TrackEvent, input::Input};
 use tracing::{error, instrument, trace};
 
 #[instrument(skip_all, fields(guild_id = %ctx.guild_id().unwrap_or_default()))]
@@ -15,70 +13,40 @@ pub async fn start_queue_playback(ctx: &Context<'_>) -> Result<(), RuntimeError>
         .guild_id()
         .ok_or(InternalError::GuildInformationMissing)?;
 
-    let guild_key = guild_id.to_string();
     let channel = ctx
         .guild_channel()
         .await
         .ok_or(InternalError::GuildInformationMissing)?;
 
-    // Extract track info and modify queue state
-    let url = {
-        let mut map_guard = ctx.data().guild_map.write().await;
-        let guild_state = map_guard
-            .get_mut(&guild_key)
-            .ok_or(InternalError::BadGuildState)?;
-
-        if guild_state.playback_state.is_playing() {
-            trace!("Playback already in progress.");
-            return Ok(());
-        }
-
-        guild_state.playback_state.play_next();
-        guild_state
-            .playback_state
-            .get_current_track()
-            .as_ref()
-            .map(|track| track.url.clone())
-            .ok_or_else(|| {
-                error!("Queue state updated but track is missing.");
-                InternalError::BadGuildState
-            })?
-    };
-
     let manager = songbird::get(ctx.serenity_context()).await.ok_or_else(|| {
         error!("Failed to get songbird manager from context.");
-        InternalError::DependencyMissing("Songibrd".to_string())
+        InternalError::DependencyMissing("Songbird".to_string())
     })?;
 
-    let manager_lock = manager.get_or_insert(guild_id);
-    trace!("Commencing download and audio conversion of video.");
+    let started = {
+        let mut map_guard = ctx.data().guild_map.write().await;
+        let guild_state = map_guard
+            .get_mut(&guild_id.to_string())
+            .ok_or(InternalError::BadGuildState)?;
+        guild_state.playback_state.start_if_idle()
+    };
 
-    // The pipe starts when songbird begins playback; failures end the track with an error event.
-    let track_input: Input = YtDlpPipe::new(url).into();
+    let Some((track, generation)) = started else {
+        trace!("Playback already in progress or nothing queued.");
+        return Ok(());
+    };
 
-    let mut call_guard = manager_lock.lock().await;
-    trace!("Attempting to play converted track.");
-    let t_handle = call_guard.play_input(track_input);
+    let queue_handler = QueueHandler::new(
+        ctx.serenity_context().clone(),
+        &guild_id,
+        channel,
+        ctx.data().guild_map.clone(),
+        manager.get_or_insert(guild_id),
+        ctx.data().youtube_client.clone(),
+    );
 
-    if let Err(e) = t_handle.add_event(
-        Event::Track(TrackEvent::End),
-        QueueHandler::new(
-            ctx.serenity_context().clone(),
-            &guild_id,
-            channel,
-            ctx.data().guild_map.clone(),
-            manager_lock.clone(),
-            ctx.data().youtube_client.clone(),
-        ),
-    ) {
-        error!(err = %e, "Failed to add queue event handler.");
-    }
-
-    // Update the track handle reference back in the map safely
-    let mut map_guard = ctx.data().guild_map.write().await;
-    if let Some(guild_state) = map_guard.get_mut(&guild_key) {
-        guild_state.playback_state.set_track_handle(Some(t_handle));
-    }
+    // The command's reply already announces the first track.
+    queue_handler.play(track, generation, None).await;
 
     Ok(())
 }
@@ -235,11 +203,11 @@ pub async fn skip(ctx: &Context<'_>, n: usize) -> Result<(), RuntimeError> {
         skipped += 1;
     }
 
-    // Stop current audio to trigger the event handler
-    _ = track_handle.stop(); // TODO: Handle better
+    // Stopping the track fires its end event; the queue handler then starts whatever is next.
+    let _ = track_handle.stop();
     skipped += 1;
 
-    let next = guild_state.playback_state.get_current_track().clone();
+    let next = guild_state.playback_state.peek_next_track().cloned();
     let is_radio = guild_state.playback_state.is_radio_mode_enabled();
     let remaining_queued = guild_state.playback_state.number_of_tracks_queued();
 

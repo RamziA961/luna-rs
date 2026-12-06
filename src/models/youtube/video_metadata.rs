@@ -3,7 +3,7 @@ use google_youtube3::api::{PlaylistItem, SearchResult, Video};
 use std::fmt::Display;
 use tracing::{error, instrument, trace};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoMetadata {
     pub id: String,
     pub title: String,

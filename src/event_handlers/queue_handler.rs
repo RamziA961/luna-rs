@@ -7,10 +7,17 @@ use tracing::{error, instrument, trace};
 
 use crate::{
     embeds,
-    models::{GuildState, VideoMetadata, YoutubeClient},
+    models::{GuildState, NextStep, VideoMetadata, YoutubeClient},
     stream::YtDlpPipe,
 };
 
+/// Plays tracks for one guild and moves the queue on when a track ends.
+///
+/// Each playing track carries its own handler, tagged with the [`PlaybackState`] generation it
+/// was started with. End events from a track that is no longer current (after /stop, or after
+/// another track replaced it) are ignored, so only the current track can advance the queue.
+///
+/// [`PlaybackState`]: crate::models::PlaybackState
 #[derive(Debug, Clone)]
 pub struct QueueHandler {
     serenity_ctx: serenity_prelude::Context,
@@ -19,6 +26,7 @@ pub struct QueueHandler {
     guild_map: Arc<RwLock<HashMap<String, GuildState>>>,
     handler: Arc<Mutex<songbird::Call>>,
     youtube_client: YoutubeClient,
+    generation: u64,
 }
 
 impl QueueHandler {
@@ -37,115 +45,133 @@ impl QueueHandler {
             guild_map,
             handler,
             youtube_client,
+            generation: 0,
         }
     }
-}
 
-#[async_trait]
-impl EventHandler for QueueHandler {
-    #[instrument(skip_all, fields(guild_id = %self.guild_id))]
-    async fn act(&self, _e: &EventContext<'_>) -> Option<Event> {
-        trace!("Track has ended. Handler called to action.");
-        let guild_key = self.guild_id.to_string();
-
-        let (queued_track, radio_seed) = {
-            let mut map_guard = self.guild_map.write().await;
-            let guild_state = map_guard.get_mut(&guild_key)?;
-
-            guild_state.playback_state.play_next();
-            (
-                guild_state.playback_state.get_current_track().clone(),
-                guild_state.playback_state.get_radio_seed(),
-            )
-        };
-
-        let Some((track, embed)) = self
-            .resolve_next_track(queued_track, radio_seed, &guild_key)
-            .await
-        else {
-            trace!("No track to play, stopping playback.");
-            return None;
-        };
-
-        trace!(?track, "Next track resolved for playback.");
-        self.play_and_notify(track, embed, &guild_key).await;
-
-        None
-    }
-}
-
-impl QueueHandler {
-    #[instrument(skip(self))]
-    async fn resolve_next_track(
-        &self,
-        queued_track: Option<VideoMetadata>,
-        radio_seed: Option<String>,
-        guild_key: &str,
-    ) -> Option<(VideoMetadata, serenity_prelude::CreateEmbed)> {
-        if let Some(track) = queued_track {
-            let embed = embeds::create_playing_track_embed(&track);
-            return Some((track, embed));
-        }
-
-        let seed_url = radio_seed?;
-        trace!(%seed_url, "Queue empty. Radio mode active. Fetching related track.");
-
-        let radio_track = match self.youtube_client.get_related_video(&seed_url).await {
-            Ok(t) => t,
-            Err(e) => {
-                error!(err = %e, "Radio mode failed to fetch a related track.");
-                return None;
-            }
-        };
-
-        // Update state with the newly fetched radio track
-        let mut map_guard = self.guild_map.write().await;
-        if let Some(guild_state) = map_guard.get_mut(guild_key) {
-            guild_state
-                .playback_state
-                .set_current_track(Some(radio_track.clone()));
-            guild_state.playback_state.set_playing(true);
-        }
-
-        let embed = embeds::create_radio_playing_embed(&radio_track);
-        Some((radio_track, embed))
+    fn guild_key(&self) -> String {
+        self.guild_id.to_string()
     }
 
-    #[instrument(skip(self, embed))]
-    async fn play_and_notify(
+    /// Plays `track` as the track for `generation`, optionally announcing it first.
+    ///
+    /// If playback moved on while the track was being set up (for example a /stop), the new
+    /// track is stopped straight away instead of being recorded as current.
+    #[instrument(skip(self, announcement), fields(guild_id = %self.guild_id))]
+    pub async fn play(
         &self,
         track: VideoMetadata,
-        embed: serenity_prelude::CreateEmbed,
-        guild_key: &str,
+        generation: u64,
+        announcement: Option<serenity_prelude::CreateEmbed>,
     ) {
-        let (mut call_guard, message_res) = tokio::join!(
-            self.handler.lock(),
-            self.guild_channel.send_message(
-                self.serenity_ctx.http(),
-                poise::serenity_prelude::CreateMessage::default().embed(embed)
-            )
-        );
-
-        if let Err(e) = message_res {
+        if let Some(embed) = announcement
+            && let Err(e) = self
+                .guild_channel
+                .send_message(
+                    self.serenity_ctx.http(),
+                    serenity_prelude::CreateMessage::default().embed(embed),
+                )
+                .await
+        {
             error!(err = %e, "Failed to send playback embed notification.");
         }
 
         // The pipe starts when songbird begins playback; failures end the track with an error
         // event, which also fires TrackEvent::End and moves the queue on.
         let track_input: Input = YtDlpPipe::new(track.url).into();
-        let track_handle = call_guard.play_input(track_input);
+        let track_handle = self.handler.lock().await.play_input(track_input);
 
-        if let Err(e) =
-            track_handle.add_event(Event::Track(songbird::TrackEvent::End), self.clone())
+        let end_handler = Self {
+            generation,
+            ..self.clone()
+        };
+        if let Err(e) = track_handle.add_event(Event::Track(songbird::TrackEvent::End), end_handler)
         {
-            error!(err = %e, "Failed to cascade next track event handler.");
+            error!(err = %e, "Failed to attach the end-of-track handler.");
         }
 
         let mut map_guard = self.guild_map.write().await;
-        if let Some(guild_state) = map_guard.get_mut(guild_key) {
-            guild_state
-                .playback_state
-                .set_track_handle(Some(track_handle));
+        let is_current = map_guard
+            .get_mut(&self.guild_key())
+            .filter(|state| state.playback_state.is_current_generation(generation))
+            .map(|state| {
+                state
+                    .playback_state
+                    .set_track_handle(Some(track_handle.clone()))
+            })
+            .is_some();
+
+        if !is_current {
+            trace!(
+                generation,
+                "Playback moved on while starting the track; stopping it."
+            );
+            let _ = track_handle.stop();
         }
+    }
+
+    /// Fetches a track related to `seed` for radio mode, and returns it if it should still play.
+    async fn fetch_radio_track(&self, seed: &str, generation: u64) -> Option<VideoMetadata> {
+        trace!(%seed, "Queue empty. Radio mode active. Fetching related track.");
+
+        let fetched = match self.youtube_client.get_related_video(seed).await {
+            Ok(track) => Some(track),
+            Err(e) => {
+                error!(err = %e, "Radio mode failed to fetch a related track.");
+                None
+            }
+        };
+
+        let mut map_guard = self.guild_map.write().await;
+        let state = map_guard.get_mut(&self.guild_key())?;
+        if state
+            .playback_state
+            .radio_track_fetched(generation, fetched.clone())
+        {
+            fetched
+        } else {
+            trace!(
+                generation,
+                "Discarding radio result; playback moved on or the fetch failed."
+            );
+            None
+        }
+    }
+}
+
+#[async_trait]
+impl EventHandler for QueueHandler {
+    #[instrument(skip_all, fields(guild_id = %self.guild_id, generation = self.generation))]
+    async fn act(&self, _e: &EventContext<'_>) -> Option<Event> {
+        trace!("Track has ended. Handler called to action.");
+
+        let next = {
+            let mut map_guard = self.guild_map.write().await;
+            let guild_state = map_guard.get_mut(&self.guild_key())?;
+            guild_state.playback_state.on_track_end(self.generation)
+        };
+
+        match next {
+            NextStep::Stale => {
+                trace!("End event from a track that is no longer current; ignoring.");
+            }
+            NextStep::Stop => {
+                trace!("No track to play, stopping playback.");
+            }
+            NextStep::Play { track, generation } => {
+                trace!(?track, "Next track resolved for playback.");
+                let embed = embeds::create_playing_track_embed(&track);
+                self.play(track, generation, Some(embed)).await;
+            }
+            NextStep::FetchRadio { seed, generation } => {
+                if let Some(track) = self.fetch_radio_track(&seed, generation).await {
+                    trace!(?track, "Radio track resolved for playback.");
+                    let embed = embeds::create_radio_playing_embed(&track);
+                    self.play(track, generation, Some(embed)).await;
+                }
+            }
+        }
+
+        None
     }
 }
