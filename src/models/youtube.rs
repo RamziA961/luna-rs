@@ -38,6 +38,15 @@ fn first_playlist_id(entries: &[ytdlp::FlatEntry]) -> Option<&str> {
         .find(|id| !id.starts_with("RD"))
 }
 
+/// Parses a pasted link, adding `https://` when it has no scheme (`youtu.be/…`).
+fn parse_link(link: &str) -> Option<url::Url> {
+    let link = link.trim();
+    url::Url::parse(link)
+        .ok()
+        .filter(|url| url.has_host())
+        .or_else(|| url::Url::parse(&format!("https://{link}")).ok())
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum YoutubeError {
     #[error("Not a YouTube video or playlist link.")]
@@ -112,8 +121,8 @@ impl YoutubeClient {
     #[instrument]
     pub async fn process_url(&self, url: &str) -> Result<YoutubeMetadata, YoutubeError> {
         trace!("Processing URL.");
-        let parsed_url = url::Url::parse(url).map_err(|e| {
-            trace!(err=%e, "Could not parse URL.");
+        let parsed_url = parse_link(url).ok_or_else(|| {
+            trace!("Could not parse URL.");
             YoutubeError::Url
         })?;
 
@@ -315,6 +324,27 @@ mod tests {
         for url in urls {
             assert_eq!(video_id(&url), None, "url: {url}");
         }
+    }
+
+    #[test]
+    fn links_without_a_scheme_get_https() {
+        use super::parse_link;
+
+        let id =
+            |link: &str| parse_link(link).and_then(|url| YoutubeClient::extract_video_id(&url));
+        assert_eq!(
+            id(&format!("youtu.be/{VIDEO_ID}")).as_deref(),
+            Some(VIDEO_ID)
+        );
+        assert_eq!(
+            id(&format!("www.youtube.com/watch?v={VIDEO_ID}")).as_deref(),
+            Some(VIDEO_ID)
+        );
+        assert_eq!(
+            id(&format!(" https://youtu.be/{VIDEO_ID} ")).as_deref(),
+            Some(VIDEO_ID)
+        );
+        assert_eq!(id("not a link"), None);
     }
 
     #[test]

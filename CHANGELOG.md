@@ -21,6 +21,10 @@ All notable changes to luna-rs. The format follows
   message saying so, instead of "An unexpected internal error occurred".
 - Live streams are refused by the stream itself, since oEmbed can't tell them
   apart: the track ends at once rather than never starting.
+- A track that can't be played is reported in the channel where "Now Playing"
+  appeared, naming the track and the likely cause. It used to go to the voice
+  channel's chat, where it was easy to miss.
+- Links pasted without `https://` (`youtu.be/…`) are accepted.
 
 ## [0.3.0] - 2026-12-06
 

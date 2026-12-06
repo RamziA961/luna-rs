@@ -7,7 +7,10 @@ use tracing::{error, instrument, trace};
 
 use crate::{
     embeds,
-    event_handlers::playable_timer::{PlayTrigger, PlayableTimer},
+    event_handlers::{
+        error_handler::ErrorHandler,
+        playable_timer::{PlayTrigger, PlayableTimer},
+    },
     models::{GuildState, NextStep, TrackSource, VideoMetadata, mix},
     stream::YtDlpPipe,
 };
@@ -80,6 +83,11 @@ impl QueueHandler {
 
         // The pipe starts when songbird begins playback; failures end the track with an error
         // event, which also fires TrackEvent::End and moves the queue on.
+        let error_handler = ErrorHandler::new(
+            self.serenity_ctx.clone(),
+            self.guild_channel.id,
+            &track.title,
+        );
         let track_input: Input = YtDlpPipe::new(track.url).into();
         let track_handle = self.handler.lock().await.play_input(track_input);
 
@@ -90,6 +98,11 @@ impl QueueHandler {
         if let Err(e) = track_handle.add_event(Event::Track(songbird::TrackEvent::End), end_handler)
         {
             error!(err = %e, "Failed to attach the end-of-track handler.");
+        }
+        if let Err(e) =
+            track_handle.add_event(Event::Track(songbird::TrackEvent::Error), error_handler)
+        {
+            error!(err = %e, "Failed to attach the playback error handler.");
         }
         if let Err(e) = track_handle.add_event(Event::Track(songbird::TrackEvent::Playable), timer)
         {
