@@ -73,7 +73,7 @@ pub async fn search(
         Some(ResourceType::Playlist) => ctx
             .data()
             .youtube_client
-            .search_playlist(&query, 50)
+            .search_playlist(&query)
             .await
             .map(QueueElement::Playlist),
     }

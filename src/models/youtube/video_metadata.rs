@@ -1,5 +1,5 @@
 use super::{YoutubeError, metadata_utils};
-use google_youtube3::api::{PlaylistItem, SearchResult, Video};
+use google_youtube3::api::{PlaylistItem, Video};
 use std::fmt::Display;
 use tracing::{debug, error, instrument, trace};
 
@@ -40,35 +40,6 @@ impl TryFrom<&Video> for VideoMetadata {
         )
         .ok_or_else(|| {
             error!("Video to VideoMetadata conversion failed.");
-            YoutubeError::Conversion
-        })
-    }
-}
-
-impl TryFrom<&SearchResult> for VideoMetadata {
-    type Error = YoutubeError;
-
-    #[instrument(skip_all)]
-    fn try_from(value: &SearchResult) -> Result<Self, Self::Error> {
-        let snippet = value.snippet.as_ref().ok_or(YoutubeError::Conversion)?;
-
-        if metadata_utils::is_live_stream(snippet.live_broadcast_content.as_ref()) {
-            trace!("Live stream detected.");
-            return Err(YoutubeError::Unsupported(
-                "Live streams are not supported yet.".to_string(),
-            ));
-        }
-
-        let video_id = value.id.as_ref().and_then(|id| id.video_id.as_deref());
-
-        metadata_utils::assemble_metadata(
-            video_id,
-            snippet.title.as_deref(),
-            snippet.channel_title.as_deref(),
-            metadata_utils::extract_thumbnail(snippet.thumbnails.as_ref()),
-        )
-        .ok_or_else(|| {
-            error!("SearchResult to VideoMetadata conversion failed.");
             YoutubeError::Conversion
         })
     }
