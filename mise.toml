@@ -19,9 +19,10 @@ cmake = "4.5.1"
 uv = "0.13.13"
 "pipx:yt-dlp" = { version = "latest", minimum_release_age = "0s" }
 "conda:ffmpeg" = "9.1.0"
-# yt-dlp's JavaScript runtime for YouTube's challenges. 1.3.14 is the newest version yt-dlp
-# supports; newer ones make it warn on every track.
-bun = "1.3.14"
+# yt-dlp's JavaScript runtime for YouTube's challenges: Deno's LTS line (2.9, supported until
+# 2027-01-31), the same version as Alpine 3.25's package in the Docker image. deno is yt-dlp's
+# default, so it needs no configuration.
+deno = "2.9.8"
 
 # --- Dev bot in Docker (compose.yaml, Secrets.dev.toml) ---
 

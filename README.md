@@ -58,7 +58,7 @@ Environment variables of the same names (`DISCORD_TOKEN`, `YOUTUBE_API_KEY`,
 
 [mise](https://mise.jdx.dev) installs the tools this project uses, at the
 versions it expects (Rust 1.95 as in the Docker image, and the yt-dlp, ffmpeg
-and bun the bot runs), and wraps the common commands as tasks:
+and deno the bot runs), and wraps the common commands as tasks:
 
 ```bash
 mise install          # install the tools in mise.toml

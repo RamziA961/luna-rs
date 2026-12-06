@@ -3,7 +3,9 @@ ARG BUILD_PROFILE="release"
 ARG FEATURES=""
 
 # Stage 1: Build the binary
-FROM rust:1.95-alpine AS builder
+# The newest Alpine for Rust 1.95. The binary is static, so this needn't match
+# the runtime's Alpine.
+FROM rust:1.95-alpine3.23 AS builder
 ARG BUILD_PROFILE
 ARG FEATURES
 ARG TARGETARCH
@@ -32,8 +34,8 @@ RUN touch src/main.rs && \
   fi
 
 
-# Stage 2: the runtime tools (ffmpeg, yt-dlp, bun), without the bot
-FROM alpine:3.19 AS runtime
+# Stage 2: the runtime tools (ffmpeg, yt-dlp, deno), without the bot
+FROM alpine:3.25 AS runtime
 WORKDIR /app
 
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
@@ -44,19 +46,14 @@ RUN apk add --no-cache \
   ffmpeg \
   python3 \
   curl \
-  unzip \
-  bash
-
-RUN curl -fsSL https://bun.sh/install | bash
-ENV PATH="/root/.bun/bin:${PATH}"
+  deno
 
 RUN curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
   && chmod a+rx /usr/local/bin/yt-dlp
 
-RUN yt-dlp --version && bun --version
-
-RUN mkdir -p /etc/yt-dlp \
-  && echo "--js-runtime bun" > /etc/yt-dlp/config
+# yt-dlp solves YouTube's JavaScript challenges with deno, its default runtime,
+# so it needs no configuration.
+RUN yt-dlp --version && deno --version
 
 CMD ["./luna-rs"]
 
