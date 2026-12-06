@@ -29,7 +29,7 @@ pub async fn author_in_voice_channel(ctx: Context<'_>) -> Result<bool, RuntimeEr
 #[instrument(skip_all, fields(guild_id = %ctx.guild_id().unwrap_or_default()))]
 pub async fn author_in_shared_voice_channel(ctx: Context<'_>) -> Result<bool, RuntimeError> {
     let author_id = ctx.author().id;
-    let bot_id = ctx.framework().bot_id;
+    let bot_id = ctx.framework().bot_id();
 
     let (author_vc, bot_vc) = {
         let guild = ctx.guild().ok_or(InternalError::GuildInformationMissing)?;

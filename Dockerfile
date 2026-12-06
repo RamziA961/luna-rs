@@ -9,7 +9,7 @@ ARG FEATURES
 ARG TARGETARCH
 
 WORKDIR /volume
-RUN apk add --no-cache musl-dev pkgconfig openssl-dev openssl-libs-static cmake make g++ gcc
+RUN apk add --no-cache musl-dev pkgconfig cmake make g++ gcc
 
 # Cache dependencies 
 RUN mkdir src && echo "fn main() {}" > src/main.rs
