@@ -5,6 +5,10 @@ use super::{QueueElement, VideoMetadata};
 
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackState {
+    /// Increases every time playback moves to another track or is reset. Each track's end-event
+    /// handler remembers the generation it was started with, so events and radio fetches that
+    /// belong to an earlier track can be recognised and ignored.
+    generation: u64,
     playing: bool,
     current_track: Option<VideoMetadata>,
     track_handle: Option<TrackHandle>,
@@ -17,6 +21,23 @@ pub enum RadioMode {
     On(Option<String>),
     #[default]
     Off,
+}
+
+/// What the end-event handler should do after the current track ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NextStep {
+    /// The event belongs to a track that is no longer current (stopped, reset or replaced).
+    Stale,
+    /// Play this track from the queue.
+    Play {
+        track: VideoMetadata,
+        generation: u64,
+    },
+    /// The queue is empty and radio is on: fetch a track related to `seed`, then call
+    /// [`PlaybackState::radio_track_fetched`] with `generation`.
+    FetchRadio { seed: String, generation: u64 },
+    /// Nothing left to play.
+    Stop,
 }
 
 impl Display for PlaybackState {
@@ -106,9 +127,81 @@ impl PlaybackState {
 
     pub fn play_next(&mut self) {
         let next = self.dequeue();
+        self.generation += 1;
         self.set_playing(next.is_some());
         self.set_current_track(next);
         self.set_track_handle(None)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn is_current_generation(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+
+    /// The track that will play after the current one, without consuming it.
+    pub fn peek_next_track(&self) -> Option<&VideoMetadata> {
+        match self.queue.front()? {
+            QueueElement::Track(t) => Some(t),
+            QueueElement::Playlist(p) => p.items.front(),
+        }
+    }
+
+    /// Starts the next queued track if nothing is playing. Returns the track and its generation,
+    /// or `None` if something is already playing (or about to) or the queue is empty.
+    pub fn start_if_idle(&mut self) -> Option<(VideoMetadata, u64)> {
+        if self.playing {
+            return None;
+        }
+        self.play_next();
+        self.current_track.clone().map(|t| (t, self.generation))
+    }
+
+    /// Decides what follows the end of the track started with `generation`. This is the only
+    /// place that moves playback on after a track ends.
+    pub fn on_track_end(&mut self, generation: u64) -> NextStep {
+        if !self.is_current_generation(generation) {
+            return NextStep::Stale;
+        }
+
+        self.play_next();
+        let generation = self.generation;
+
+        if let Some(track) = self.current_track.clone() {
+            return NextStep::Play { track, generation };
+        }
+
+        match self.get_radio_seed() {
+            Some(seed) => {
+                // Stay marked as playing while the related track is fetched, so a /play in the
+                // meantime queues behind it instead of starting a second track.
+                self.playing = true;
+                NextStep::FetchRadio { seed, generation }
+            }
+            None => NextStep::Stop,
+        }
+    }
+
+    /// Records the result of a radio fetch started by [`NextStep::FetchRadio`]. Returns `true` if
+    /// the track should be played; `false` if the fetch failed or playback moved on meanwhile.
+    pub fn radio_track_fetched(&mut self, generation: u64, track: Option<VideoMetadata>) -> bool {
+        if !self.is_current_generation(generation) {
+            return false;
+        }
+
+        match track {
+            Some(track) => {
+                self.set_current_track(Some(track));
+                self.playing = true;
+                true
+            }
+            None => {
+                self.playing = false;
+                false
+            }
+        }
     }
 
     pub fn toggle_radio_mode(&mut self) {
@@ -135,6 +228,7 @@ impl PlaybackState {
     }
 
     pub fn reset(&mut self) {
+        self.generation += 1;
         self.set_current_track(None);
         self.set_track_handle(None);
         self.set_playing(false);
@@ -147,7 +241,7 @@ impl PlaybackState {
 mod tests {
     use std::collections::VecDeque;
 
-    use super::PlaybackState;
+    use super::{NextStep, PlaybackState};
     use crate::models::{PlaylistMetadata, QueueElement, VideoMetadata};
 
     fn track(id: &str) -> VideoMetadata {
@@ -333,5 +427,170 @@ mod tests {
         assert_eq!(state.number_of_items_queued(), 0);
         assert!(!state.is_radio_mode_enabled());
         assert_eq!(state.get_radio_seed(), None);
+    }
+
+    /// Starts playback from the queue, returning the generation of the first track.
+    fn started(state: &mut PlaybackState) -> u64 {
+        state
+            .start_if_idle()
+            .expect("a queued track should start")
+            .1
+    }
+
+    #[test]
+    fn start_if_idle_starts_only_once() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        state.enqueue(QueueElement::Track(track("b")));
+
+        let (first, _) = state.start_if_idle().expect("idle state should start");
+        assert_eq!(first.id, "a");
+        assert!(state.is_playing());
+
+        assert!(state.start_if_idle().is_none(), "already playing");
+        assert_eq!(current_id(&state), Some("a"));
+        assert_eq!(state.number_of_tracks_queued(), 1);
+    }
+
+    #[test]
+    fn start_if_idle_with_empty_queue_does_nothing() {
+        let mut state = PlaybackState::default();
+        assert!(state.start_if_idle().is_none());
+        assert!(!state.is_playing());
+    }
+
+    #[test]
+    fn track_end_plays_the_next_queued_track() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        state.enqueue(QueueElement::Track(track("b")));
+        let generation = started(&mut state);
+
+        let NextStep::Play {
+            track: next,
+            generation: next_gen,
+        } = state.on_track_end(generation)
+        else {
+            panic!("expected the next queued track");
+        };
+        assert_eq!(next.id, "b");
+        assert!(next_gen > generation);
+        assert_eq!(current_id(&state), Some("b"));
+    }
+
+    #[test]
+    fn track_end_with_empty_queue_stops() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        let generation = started(&mut state);
+
+        assert_eq!(state.on_track_end(generation), NextStep::Stop);
+        assert!(!state.is_playing());
+        assert!(state.get_current_track().is_none());
+    }
+
+    #[test]
+    fn a_second_end_event_for_the_same_track_is_stale() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        state.enqueue(QueueElement::Track(track("b")));
+        state.enqueue(QueueElement::Track(track("c")));
+        let generation = started(&mut state);
+
+        assert!(matches!(
+            state.on_track_end(generation),
+            NextStep::Play { .. }
+        ));
+        assert_eq!(state.on_track_end(generation), NextStep::Stale);
+        assert_eq!(
+            current_id(&state),
+            Some("b"),
+            "the queue moved on only once"
+        );
+    }
+
+    #[test]
+    fn end_event_after_reset_is_stale() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        let generation = started(&mut state);
+
+        state.reset();
+        state.enqueue(QueueElement::Track(track("b")));
+
+        assert_eq!(state.on_track_end(generation), NextStep::Stale);
+        assert!(!state.is_playing());
+        assert_eq!(
+            state.number_of_tracks_queued(),
+            1,
+            "the new queue is untouched"
+        );
+    }
+
+    #[test]
+    fn empty_queue_with_radio_fetches_a_related_track() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        let generation = started(&mut state);
+        state.toggle_radio_mode();
+
+        let NextStep::FetchRadio {
+            seed,
+            generation: fetch_gen,
+        } = state.on_track_end(generation)
+        else {
+            panic!("expected a radio fetch");
+        };
+        assert_eq!(seed, track("a").url);
+        assert!(
+            state.is_playing(),
+            "stays busy so /play queues behind the radio track"
+        );
+        assert!(state.start_if_idle().is_none());
+
+        assert!(state.radio_track_fetched(fetch_gen, Some(track("r"))));
+        assert_eq!(current_id(&state), Some("r"));
+        assert_eq!(state.get_radio_seed(), Some(track("r").url));
+    }
+
+    #[test]
+    fn failed_radio_fetch_goes_idle() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        let generation = started(&mut state);
+        state.toggle_radio_mode();
+
+        let NextStep::FetchRadio { generation, .. } = state.on_track_end(generation) else {
+            panic!("expected a radio fetch");
+        };
+        assert!(!state.radio_track_fetched(generation, None));
+        assert!(!state.is_playing());
+    }
+
+    #[test]
+    fn radio_result_after_stop_is_discarded() {
+        let mut state = PlaybackState::default();
+        state.enqueue(QueueElement::Track(track("a")));
+        let generation = started(&mut state);
+        state.toggle_radio_mode();
+
+        let NextStep::FetchRadio { generation, .. } = state.on_track_end(generation) else {
+            panic!("expected a radio fetch");
+        };
+        state.reset();
+
+        assert!(!state.radio_track_fetched(generation, Some(track("r"))));
+        assert!(state.get_current_track().is_none());
+        assert!(!state.is_playing());
+    }
+
+    #[test]
+    fn peek_next_track_looks_into_playlists_without_consuming() {
+        let mut state = PlaybackState::default();
+        assert!(state.peek_next_track().is_none());
+
+        state.enqueue(QueueElement::Playlist(playlist("p", &["x", "y"])));
+        assert_eq!(state.peek_next_track().map(|t| t.id.as_str()), Some("x"));
+        assert_eq!(state.number_of_tracks_queued(), 2);
     }
 }
