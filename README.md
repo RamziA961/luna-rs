@@ -20,6 +20,7 @@ It does what it says on the tin—nothing more, nothing less.
 <!--toc:start-->
 
 - [Configuration](#configuration)
+- [Development Tools with mise](#development-tools-with-mise)
 - [Developing with Docker](#developing-with-docker)
   - [Building the Image](#building-the-image)
   - [Running with Docker Compose](#running-with-docker-compose)
@@ -48,6 +49,20 @@ Create the file and add your keys as follows:
 # Secrets.toml
 DISCORD_TOKEN = "your_discord_bot_token_here"
 YOUTUBE_API_KEY = "your_youtube_api_key_here"
+```
+
+## Development Tools with mise
+
+[mise](https://mise.jdx.dev) installs the tools this project uses, at the
+versions it expects (Rust 1.95 as in the Docker image, and the yt-dlp, ffmpeg
+and bun the bot runs), and wraps the common commands as tasks:
+
+```bash
+mise install          # install the tools in mise.toml
+mise tasks            # list the tasks
+mise run dev:up       # build and start the dev bot in Docker (Secrets.dev.toml)
+mise run dev:logs     # follow its logs
+mise run ci           # run every check CI runs
 ```
 
 ## Developing with Docker

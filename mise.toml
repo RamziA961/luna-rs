@@ -1,0 +1,74 @@
+# Development tools and tasks for luna-rs.
+#
+#   mise install       install the tools below
+#   mise tasks         list the tasks
+#   mise run dev:up    build and start the bot in Docker with Secrets.dev.toml
+
+[tools]
+# Same version as the Docker builder (rust:1.95-alpine in the Dockerfile).
+rust = { version = "1.95", components = "clippy,rustfmt" }
+# The bot runs yt-dlp and ffmpeg for every track, and so do the stream-pipe integration tests.
+# Same yt-dlp version as the integration job in .github/workflows/ci.yml. Installed from PyPI with
+# uv, which is pinned so mise doesn't have to resolve it first.
+uv = "0.13.13"
+"pipx:yt-dlp" = "2026.12.6"
+"conda:ffmpeg" = "9.1.0"
+# yt-dlp's JavaScript runtime for YouTube's challenges. 1.3.14 is the newest version yt-dlp
+# supports; newer ones make it warn on every track.
+bun = "1.3.14"
+
+# --- Dev bot in Docker (compose.yaml, Secrets.dev.toml) ---
+
+[tasks."dev:up"]
+description = "Build and start the dev bot in Docker"
+run = "docker compose up -d --build"
+
+[tasks."dev:down"]
+description = "Stop and remove the dev bot"
+run = "docker compose down"
+
+[tasks."dev:logs"]
+description = "Follow the dev bot's logs"
+run = "docker compose logs -f luna-rs-dev"
+
+[tasks."dev:watch"]
+description = "Run the dev bot and rebuild it when src/ or Cargo.toml change"
+run = "docker compose watch"
+
+[tasks."o11y:up"]
+description = "Start Prometheus, Grafana and node-exporter"
+run = "docker compose -f compose.o11y.yaml up -d"
+
+[tasks."o11y:down"]
+description = "Stop the observability stack"
+run = "docker compose -f compose.o11y.yaml down"
+
+# --- Local development ---
+
+[tasks.run]
+description = "Run the bot locally with Secrets.dev.toml"
+run = "cargo run --features o11y"
+
+[tasks.fmt]
+description = "Format the code"
+run = "cargo fmt"
+
+[tasks.lint]
+description = "Check formatting and run clippy, with and without o11y, as CI does"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo clippy --all-targets --all-features -- -D warnings",
+]
+
+[tasks.test]
+description = "Run the unit tests"
+run = "cargo test --all-features"
+
+[tasks."test:integration"]
+description = "Run the stream-pipe integration tests (needs yt-dlp and ffmpeg)"
+run = "cargo test --test stream_pipeline -- --ignored"
+
+[tasks.ci]
+description = "Run every check CI runs"
+depends = ["lint", "test", "test:integration"]
