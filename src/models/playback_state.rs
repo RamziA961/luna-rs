@@ -1,7 +1,7 @@
 use songbird::tracks::TrackHandle;
 use std::{collections::VecDeque, fmt::Display};
 
-use super::{QueueElement, VideoMetadata};
+use super::{Platform, QueueElement, TrackMetadata};
 
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackState {
@@ -10,7 +10,7 @@ pub struct PlaybackState {
     /// belong to an earlier track can be recognised and ignored.
     generation: u64,
     playing: bool,
-    current_track: Option<VideoMetadata>,
+    current_track: Option<TrackMetadata>,
     track_handle: Option<TrackHandle>,
     queue: VecDeque<QueueElement>,
     radio_mode: RadioMode,
@@ -23,24 +23,25 @@ pub enum RadioMode {
     Off,
 }
 
-/// How many recently played tracks radio remembers, so a new Mix doesn't repeat them.
+/// How many recently played tracks radio remembers, so new related tracks don't repeat them.
 const RECENT_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, Default)]
 pub struct RadioState {
-    /// Video ID of the track the next Mix is built from: the last track played.
-    seed: Option<String>,
-    /// Tracks from the current Mix that haven't played yet.
-    pool: VecDeque<VideoMetadata>,
-    /// IDs of recently played tracks, newest last.
-    recent: VecDeque<String>,
+    /// The track the next related tracks are found for: the last track played.
+    seed: Option<TrackMetadata>,
+    /// Related tracks that haven't played yet.
+    pool: VecDeque<TrackMetadata>,
+    /// Platforms and IDs of recently played tracks, newest last.
+    recent: VecDeque<(Platform, String)>,
 }
 
 impl RadioState {
-    fn played(&mut self, track: &VideoMetadata) {
-        self.seed = Some(track.id.clone());
-        self.recent.retain(|id| id != &track.id);
-        self.recent.push_back(track.id.clone());
+    fn played(&mut self, track: &TrackMetadata) {
+        self.seed = Some(track.clone());
+        self.recent
+            .retain(|(platform, id)| (*platform, id.as_str()) != track.key());
+        self.recent.push_back((track.platform, track.id.clone()));
         if self.recent.len() > RECENT_LIMIT {
             self.recent.pop_front();
         }
@@ -61,13 +62,16 @@ pub enum NextStep {
     Stale,
     /// Play this track, from the queue or from the radio pool.
     Play {
-        track: VideoMetadata,
+        track: TrackMetadata,
         generation: u64,
         source: TrackSource,
     },
-    /// The queue and the radio pool are empty and radio is on: fetch the Mix for the video `seed`,
+    /// The queue and the radio pool are empty and radio is on: fetch tracks related to `seed`,
     /// then call [`PlaybackState::radio_mix_fetched`] with `generation`.
-    FetchRadio { seed: String, generation: u64 },
+    FetchRadio {
+        seed: TrackMetadata,
+        generation: u64,
+    },
     /// Nothing left to play.
     Stop,
 }
@@ -94,11 +98,11 @@ impl PlaybackState {
         self.playing = play_state;
     }
 
-    pub fn get_current_track(&self) -> &Option<VideoMetadata> {
+    pub fn get_current_track(&self) -> &Option<TrackMetadata> {
         &self.current_track
     }
 
-    pub fn set_current_track(&mut self, current_track: Option<VideoMetadata>) {
+    pub fn set_current_track(&mut self, current_track: Option<TrackMetadata>) {
         self.current_track = current_track;
 
         if let RadioMode::On(radio) = &mut self.radio_mode
@@ -128,7 +132,7 @@ impl PlaybackState {
         self.queue.front()
     }
 
-    pub fn dequeue(&mut self) -> Option<VideoMetadata> {
+    pub fn dequeue(&mut self) -> Option<TrackMetadata> {
         match self.queue.pop_front() {
             Some(QueueElement::Track(t)) => Some(t),
             Some(QueueElement::Playlist(mut p)) => {
@@ -181,7 +185,7 @@ impl PlaybackState {
 
     /// The track that will play after the current one, without consuming it: the next queued
     /// track, or else the next track in the radio pool.
-    pub fn peek_next_track(&self) -> Option<&VideoMetadata> {
+    pub fn peek_next_track(&self) -> Option<&TrackMetadata> {
         match self.queue.front() {
             Some(QueueElement::Track(t)) => Some(t),
             Some(QueueElement::Playlist(p)) => p.items.front(),
@@ -194,7 +198,7 @@ impl PlaybackState {
 
     /// Starts the next queued track if nothing is playing. Returns the track and its generation,
     /// or `None` if something is already playing (or about to) or the queue is empty.
-    pub fn start_if_idle(&mut self) -> Option<(VideoMetadata, u64)> {
+    pub fn start_if_idle(&mut self) -> Option<(TrackMetadata, u64)> {
         if self.playing {
             return None;
         }
@@ -236,7 +240,7 @@ impl PlaybackState {
 
         match radio.seed.clone() {
             Some(seed) => {
-                // Stay marked as playing while the Mix is fetched, so a /play in the meantime
+                // Stay marked as playing while related tracks are fetched, so a /play in the meantime
                 // queues behind the radio track instead of starting a second track.
                 self.playing = true;
                 NextStep::FetchRadio { seed, generation }
@@ -245,14 +249,14 @@ impl PlaybackState {
         }
     }
 
-    /// Records the result of a Mix fetch started by [`NextStep::FetchRadio`]: recently played
+    /// Records the result of a related-tracks fetch started by [`NextStep::FetchRadio`]: recently played
     /// tracks are dropped, the rest become the radio pool, and the first of them is returned to
     /// play. Returns `None` if the fetch failed, left nothing new, or playback moved on meanwhile.
     pub fn radio_mix_fetched(
         &mut self,
         generation: u64,
-        mix: Option<Vec<VideoMetadata>>,
-    ) -> Option<VideoMetadata> {
+        mix: Option<Vec<TrackMetadata>>,
+    ) -> Option<TrackMetadata> {
         if !self.is_current_generation(generation) {
             return None;
         }
@@ -261,7 +265,12 @@ impl PlaybackState {
             (RadioMode::On(radio), Some(mix)) => {
                 radio.pool = mix
                     .into_iter()
-                    .filter(|t| !radio.recent.contains(&t.id))
+                    .filter(|t| {
+                        !radio
+                            .recent
+                            .iter()
+                            .any(|(platform, id)| (*platform, id.as_str()) == t.key())
+                    })
                     .collect();
                 radio.pool.pop_front()
             }
@@ -293,10 +302,10 @@ impl PlaybackState {
         }
     }
 
-    /// Video ID of the track radio will build its next Mix from.
-    pub fn get_radio_seed(&self) -> Option<String> {
+    /// The track radio will find related tracks for next.
+    pub fn get_radio_seed(&self) -> Option<&TrackMetadata> {
         if let RadioMode::On(radio) = &self.radio_mode {
-            radio.seed.clone()
+            radio.seed.as_ref()
         } else {
             None
         }
@@ -321,11 +330,12 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::{NextStep, PlaybackState, TrackSource};
-    use crate::models::{PlaylistMetadata, QueueElement, VideoMetadata};
+    use crate::models::{Platform, PlaylistMetadata, QueueElement, TrackMetadata};
 
-    fn track(id: &str) -> VideoMetadata {
-        VideoMetadata {
+    fn track(id: &str) -> TrackMetadata {
+        TrackMetadata {
             id: id.to_string(),
+            platform: Platform::YouTube,
             title: format!("Title {id}"),
             channel: "Channel".to_string(),
             url: format!("https://youtube.com/watch?v={id}"),
@@ -336,11 +346,13 @@ mod tests {
     fn playlist(id: &str, track_ids: &[&str]) -> PlaylistMetadata {
         PlaylistMetadata {
             id: id.to_string(),
+            platform: Platform::YouTube,
             title: format!("Playlist {id}"),
             channel: "Channel".to_string(),
             url: format!("https://youtube.com/playlist?list={id}"),
             thumbnail_url: "https://i.ytimg.com/thumb.jpg".to_string(),
             items: track_ids.iter().map(|t| track(t)).collect::<VecDeque<_>>(),
+            skipped: 0,
         }
     }
 
@@ -357,7 +369,7 @@ mod tests {
         assert_eq!(state.number_of_items_queued(), 0);
         assert_eq!(state.number_of_tracks_queued(), 0);
         assert!(!state.is_radio_mode_enabled());
-        assert_eq!(state.get_radio_seed(), None);
+        assert!(state.get_radio_seed().is_none());
     }
 
     #[test]
@@ -445,14 +457,14 @@ mod tests {
 
         state.toggle_radio_mode();
         assert!(state.is_radio_mode_enabled());
-        assert_eq!(state.get_radio_seed().as_deref(), Some("a"));
+        assert_eq!(state.get_radio_seed().map(|t| t.id.as_str()), Some("a"));
 
         state.play_next();
-        assert_eq!(state.get_radio_seed().as_deref(), Some("b"));
+        assert_eq!(state.get_radio_seed().map(|t| t.id.as_str()), Some("b"));
 
         // Running out of tracks keeps the last seed, so radio can pick a related one.
         state.play_next();
-        assert_eq!(state.get_radio_seed().as_deref(), Some("b"));
+        assert_eq!(state.get_radio_seed().map(|t| t.id.as_str()), Some("b"));
     }
 
     #[test]
@@ -460,11 +472,11 @@ mod tests {
         let mut state = PlaybackState::default();
         state.toggle_radio_mode();
         assert!(state.is_radio_mode_enabled());
-        assert_eq!(state.get_radio_seed(), None);
+        assert!(state.get_radio_seed().is_none());
 
         state.enqueue(QueueElement::Track(track("a")));
         state.play_next();
-        assert_eq!(state.get_radio_seed().as_deref(), Some("a"));
+        assert_eq!(state.get_radio_seed().map(|t| t.id.as_str()), Some("a"));
     }
 
     #[test]
@@ -476,7 +488,7 @@ mod tests {
         state.toggle_radio_mode();
         state.toggle_radio_mode();
         assert!(!state.is_radio_mode_enabled());
-        assert_eq!(state.get_radio_seed(), None);
+        assert!(state.get_radio_seed().is_none());
     }
 
     #[test]
@@ -493,7 +505,7 @@ mod tests {
         assert!(state.get_current_track().is_none());
         assert_eq!(state.number_of_items_queued(), 0);
         assert!(!state.is_radio_mode_enabled());
-        assert_eq!(state.get_radio_seed(), None);
+        assert!(state.get_radio_seed().is_none());
     }
 
     /// Starts playback from the queue, returning the generation of the first track.
@@ -605,11 +617,11 @@ mod tests {
         let NextStep::FetchRadio { seed, generation } = state.on_track_end(generation) else {
             panic!("expected a radio fetch");
         };
-        assert_eq!(seed, "a", "the Mix is built from the last track's video ID");
+        assert_eq!(seed.id, "a", "related tracks are found for the last track");
         generation
     }
 
-    fn mix(ids: &[&str]) -> Option<Vec<VideoMetadata>> {
+    fn mix(ids: &[&str]) -> Option<Vec<TrackMetadata>> {
         Some(ids.iter().map(|id| track(id)).collect())
     }
 
@@ -626,7 +638,7 @@ mod tests {
         let first = state.radio_mix_fetched(generation, mix(&["r1", "r2", "r3"]));
         assert_eq!(first.map(|t| t.id), Some("r1".to_string()));
         assert_eq!(current_id(&state), Some("r1"));
-        assert_eq!(state.get_radio_seed().as_deref(), Some("r1"));
+        assert_eq!(state.get_radio_seed().map(|t| t.id.as_str()), Some("r1"));
     }
 
     #[test]
@@ -650,7 +662,7 @@ mod tests {
         let NextStep::FetchRadio { seed, .. } = state.on_track_end(generation) else {
             panic!("expected a new Mix once the pool is empty");
         };
-        assert_eq!(seed, "r2");
+        assert_eq!(seed.id, "r2");
     }
 
     #[test]
@@ -719,7 +731,7 @@ mod tests {
         let NextStep::FetchRadio { seed, .. } = state.on_track_end(generation) else {
             panic!("expected a new Mix seeded by the queued track");
         };
-        assert_eq!(seed, "q");
+        assert_eq!(seed.id, "q");
     }
 
     #[test]

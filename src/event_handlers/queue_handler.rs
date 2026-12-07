@@ -11,7 +11,7 @@ use crate::{
         error_handler::ErrorHandler,
         playable_timer::{PlayTrigger, PlayableTimer},
     },
-    models::{GuildState, NextStep, TrackSource, VideoMetadata, youtube::mix},
+    models::{GuildState, NextStep, TrackMetadata, TrackSource, media},
     stream::YtDlpPipe,
 };
 
@@ -62,12 +62,12 @@ impl QueueHandler {
     #[instrument(skip(self, announcement), fields(guild_id = %self.guild_id))]
     pub async fn play(
         &self,
-        track: VideoMetadata,
+        track: TrackMetadata,
         generation: u64,
         announcement: Option<serenity_prelude::CreateEmbed>,
         trigger: PlayTrigger,
     ) {
-        let timer = PlayableTimer::start(trigger);
+        let timer = PlayableTimer::start(trigger, track.platform);
 
         if let Some(embed) = announcement
             && let Err(e) = self
@@ -83,11 +83,8 @@ impl QueueHandler {
 
         // The pipe starts when songbird begins playback; failures end the track with an error
         // event, which also fires TrackEvent::End and moves the queue on.
-        let error_handler = ErrorHandler::new(
-            self.serenity_ctx.clone(),
-            self.guild_channel.id,
-            &track.title,
-        );
+        let error_handler =
+            ErrorHandler::new(self.serenity_ctx.clone(), self.guild_channel.id, &track);
         let track_input: Input = YtDlpPipe::new(track.url).into();
         let track_handle = self.handler.lock().await.play_input(track_input);
 
@@ -129,15 +126,19 @@ impl QueueHandler {
         }
     }
 
-    /// Reads the YouTube Mix for the video `seed` into the radio pool, and returns its first
-    /// track if it should still play.
-    async fn fetch_radio_track(&self, seed: &str, generation: u64) -> Option<VideoMetadata> {
-        trace!(%seed, "Queue and radio pool empty. Fetching a YouTube Mix.");
+    /// Reads tracks related to `seed` (on YouTube, its Mix) into the radio pool, and returns the
+    /// first if it should still play.
+    async fn fetch_radio_track(
+        &self,
+        seed: &TrackMetadata,
+        generation: u64,
+    ) -> Option<TrackMetadata> {
+        trace!(%seed, "Queue and radio pool empty. Fetching related tracks.");
 
-        let mix = match mix::fetch_mix(seed).await {
+        let mix = match media::related_tracks(seed).await {
             Ok(tracks) => Some(tracks),
             Err(e) => {
-                error!(err = %e, "Radio mode failed to read a YouTube Mix.");
+                error!(err = %e, platform = seed.platform.name(), "Radio mode failed to read related tracks.");
                 None
             }
         };
@@ -148,7 +149,7 @@ impl QueueHandler {
         if next.is_none() {
             trace!(
                 generation,
-                "No radio track to play; the Mix failed, had nothing new, or playback moved on."
+                "No radio track to play; the fetch failed, had nothing new, or playback moved on."
             );
         }
         next

@@ -1,7 +1,5 @@
-use crate::models::{
-    PlaylistMetadata, VideoMetadata,
-    youtube::{PLAYLIST_URI, SINGLE_URI},
-};
+use super::{PLAYLIST_URI, SINGLE_URI};
+use crate::models::{Platform, PlaylistMetadata, TrackMetadata};
 use std::collections::VecDeque;
 
 /// YouTube's standard thumbnail for a video, which every video has.
@@ -9,17 +7,18 @@ pub fn default_thumbnail(id: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
 }
 
-/// Houses the shared core assembly logic for constructing VideoMetadata structures.
+/// Builds a YouTube track, or `None` if any detail is missing.
 pub fn assemble_metadata(
     id: Option<&str>,
     title: Option<&str>,
     channel: Option<&str>,
     thumbnail_url: Option<&str>,
-) -> Option<VideoMetadata> {
+) -> Option<TrackMetadata> {
     let (id, title, channel, thumb) = (id?, title?, channel?, thumbnail_url?);
 
-    Some(VideoMetadata {
+    Some(TrackMetadata {
         id: id.to_string(),
+        platform: Platform::YouTube,
         title: title.to_string(),
         channel: channel.to_string(),
         url: format!("{SINGLE_URI}{id}"),
@@ -27,7 +26,7 @@ pub fn assemble_metadata(
     })
 }
 
-/// Core assembly constructor for PlaylistMetadata structures.
+/// Builds a YouTube playlist with no tracks yet, or `None` if any detail is missing.
 pub fn assemble_playlist_metadata(
     id: Option<&str>,
     title: Option<&str>,
@@ -38,11 +37,13 @@ pub fn assemble_playlist_metadata(
 
     Some(PlaylistMetadata {
         id: id.to_string(),
+        platform: Platform::YouTube,
         title: title.to_string(),
         channel: channel.to_string(),
         url: format!("{PLAYLIST_URI}{id}"),
         thumbnail_url: thumb.to_string(),
         items: VecDeque::new(),
+        skipped: 0,
     })
 }
 
